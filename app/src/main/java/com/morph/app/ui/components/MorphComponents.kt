@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
@@ -38,6 +39,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -52,6 +61,7 @@ import com.morph.app.core.AppStrings
 import com.morph.app.core.FileCategory
 import com.morph.app.core.FileCategoryManager
 import com.morph.app.core.MorphOutputFile
+import com.morph.app.core.OutputManager
 import com.morph.app.ui.theme.LocalMorphColors
 import com.morph.app.ui.theme.MorphMotion
 import java.text.DecimalFormat
@@ -514,11 +524,17 @@ fun FileHistoryItemCard(
     onClick: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onRename: suspend (String) -> OutputManager.RenameResult,
     modifier: Modifier = Modifier
 ) {
     val strings = AppStrings.current
     var menuExpanded by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+
+    if (showRename) {
+        RenameFileDialog(file = file, onDismiss = { showRename = false }, onRename = onRename)
+    }
 
     if (showDeleteConfirm) {
         AlertDialog(
@@ -591,6 +607,14 @@ fun FileHistoryItemCard(
                         }
                     )
                     DropdownMenuItem(
+                        text = { Text(strings.actionRename) },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            showRename = true
+                        }
+                    )
+                    DropdownMenuItem(
                         text = { Text(strings.btnDelete, color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                         onClick = {
@@ -602,6 +626,125 @@ fun FileHistoryItemCard(
             }
         }
     }
+}
+
+// --------------------------------------------------
+// FILE NAME FIELD (PBI 6.1): the name is editable, the extension is not
+// --------------------------------------------------
+
+/** Message for a name OutputManager.fileNameError rejects, or null when the name is fine. */
+@Composable
+fun fileNameErrorText(error: OutputManager.FileNameError?): String? {
+    val strings = AppStrings.current
+    return when (error) {
+        OutputManager.FileNameError.Empty -> strings.fileNameEmpty
+        OutputManager.FileNameError.InvalidChars -> strings.fileNameInvalidChars
+        OutputManager.FileNameError.TooLong -> strings.fileNameTooLong(OutputManager.MAX_BASE_NAME_LENGTH)
+        null -> null
+    }
+}
+
+@Composable
+fun FileNameField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    suffix: String,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    errorText: String? = null,
+    supportingText: String? = null,
+    onDone: () -> Unit = {}
+) {
+    val scheme = MaterialTheme.colorScheme
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        label = { Text(label) },
+        // Shown once the field is cleared: the name that will be used instead
+        placeholder = placeholder?.let { hint -> { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+        // The extension sits outside the editable text, so a rename can never change the file type
+        suffix = if (suffix.isNotEmpty()) {
+            { Text(suffix, color = scheme.onSurfaceVariant) }
+        } else null,
+        singleLine = true,
+        isError = errorText != null,
+        supportingText = (errorText ?: supportingText)?.let { message -> { Text(message) } },
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        shape = MaterialTheme.shapes.medium,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = LocalMorphColors.current.card,
+            unfocusedContainerColor = LocalMorphColors.current.card,
+            unfocusedBorderColor = scheme.outline
+        )
+    )
+}
+
+/** Renames a history file; the result decides whether the dialog closes or shows why it can't. */
+@Composable
+private fun RenameFileDialog(
+    file: MorphOutputFile,
+    onDismiss: () -> Unit,
+    onRename: suspend (String) -> OutputManager.RenameResult
+) {
+    val strings = AppStrings.current
+    val currentBase = remember(file) { file.name.substringBeforeLast('.', file.name) }
+    val extensionSuffix = if (file.extension.isEmpty()) "" else ".${file.extension}"
+    // Whole name selected, so typing replaces it and one tap on the cursor edits it
+    var text by remember(file) { mutableStateOf(TextFieldValue(currentBase, TextRange(0, currentBase.length))) }
+    var resultError by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    val inputError = fileNameErrorText(OutputManager.fileNameError(text.text))
+    val canSave = inputError == null && !busy && text.text.trim() != currentBase
+    val save: () -> Unit = {
+        if (canSave) {
+            busy = true
+            scope.launch {
+                when (onRename(text.text)) {
+                    OutputManager.RenameResult.Renamed, OutputManager.RenameResult.Unchanged -> onDismiss()
+                    OutputManager.RenameResult.NameTaken -> resultError = strings.renameNameTaken
+                    OutputManager.RenameResult.Invalid -> resultError = strings.fileNameInvalidChars
+                    OutputManager.RenameResult.Failed -> resultError = strings.renameFailed
+                }
+                busy = false
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = LocalMorphColors.current.card,
+        title = { Text(strings.renameDialogTitle, style = MaterialTheme.typography.titleLarge) },
+        text = {
+            FileNameField(
+                value = text,
+                onValueChange = {
+                    text = it
+                    resultError = null
+                },
+                suffix = extensionSuffix,
+                label = strings.fileNameLabel,
+                modifier = Modifier.focusRequester(focusRequester),
+                errorText = inputError ?: resultError,
+                onDone = save
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = save, enabled = canSave) {
+                Text(strings.btnSave, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text(strings.btnCancel) }
+        }
+    )
 }
 
 // --------------------------------------------------

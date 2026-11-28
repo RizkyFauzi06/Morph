@@ -414,6 +414,11 @@ class MainActivity : ComponentActivity() {
                                                         }
                                                         refreshFiles()
                                                     },
+                                                    onRenameFile = { file, newName ->
+                                                        // File system / provider calls: off the main thread, then reload the list on success
+                                                        withContext(Dispatchers.IO) { OutputManager.renameOutputFile(context, file, newName) }
+                                                            .also { if (it == OutputManager.RenameResult.Renamed) refreshFiles() }
+                                                    },
                                                     onRetryConversion = { retryUri, retryFormat ->
                                                         val serviceIntent = Intent(context, MorphService::class.java).apply {
                                                             putExtra("INPUT_URI", retryUri)

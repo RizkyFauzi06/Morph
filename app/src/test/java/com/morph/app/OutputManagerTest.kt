@@ -62,4 +62,49 @@ class OutputManagerTest {
         val result3 = ConversionValidator.validateFile(validTxt, "txt")
         assertTrue(result3 is ConversionValidator.ValidationResult.Valid)
     }
+
+    // --- PBI 6.1: output names ---
+
+    @Test
+    fun collisionsGetUnderscoreNumberSuffix() {
+        assertEquals("Laporan.pdf", OutputManager.buildFileName("Laporan", "pdf", 0, keepOriginalName = true))
+        assertEquals("Laporan_1.pdf", OutputManager.buildFileName("Laporan", "pdf", 1, keepOriginalName = true))
+        assertEquals("Laporan_2.pdf", OutputManager.buildFileName("Laporan", "pdf", 2, keepOriginalName = true))
+    }
+
+    @Test
+    fun keepNameOffMarksTheOutput() {
+        assertEquals("Laporan_morph_converted.pdf", OutputManager.buildFileName("Laporan", "pdf", 0, keepOriginalName = false))
+        assertEquals("Laporan_morph_converted_1.pdf", OutputManager.buildFileName("Laporan", "pdf", 1, keepOriginalName = false))
+    }
+
+    @Test
+    fun typedOutputNameReplacesTheInputName() {
+        assertEquals("Video Liburan.mp4", OutputManager.outputNameFor("Video Liburan.mp4", null))
+        assertEquals("Trip Bali.mp4", OutputManager.outputNameFor("Video Liburan.mp4", "  Trip Bali  "))
+        // A dot inside the typed name is not taken for an extension
+        assertEquals("v1.2 final", OutputManager.sanitizedBaseName(OutputManager.outputNameFor("scan.pdf", "v1.2 final")))
+        // Blank counts as "not typed"
+        assertEquals("scan.pdf", OutputManager.outputNameFor("scan.pdf", "   "))
+    }
+
+    @Test
+    fun baseNameOfExtensionlessFileIsTheNameItself() {
+        // Was "file" for any name without a dot
+        assertEquals("IMG-2026", OutputManager.sanitizedBaseName("IMG-2026"))
+        assertEquals("Foto", OutputManager.sanitizedBaseName(OutputManager.outputNameFor("IMG-2026", "Foto")))
+        assertEquals("a_b", OutputManager.sanitizedBaseName("a/b.png"))
+    }
+
+    @Test
+    fun fileNameValidation() {
+        assertEquals(OutputManager.FileNameError.Empty, OutputManager.fileNameError(""))
+        assertEquals(OutputManager.FileNameError.Empty, OutputManager.fileNameError("   "))
+        assertEquals(OutputManager.FileNameError.InvalidChars, OutputManager.fileNameError("a:b"))
+        assertEquals(OutputManager.FileNameError.InvalidChars, OutputManager.fileNameError("a/b"))
+        assertEquals(OutputManager.FileNameError.InvalidChars, OutputManager.fileNameError("a\nb"))
+        assertEquals(OutputManager.FileNameError.TooLong, OutputManager.fileNameError("x".repeat(OutputManager.MAX_BASE_NAME_LENGTH + 1)))
+        assertNull(OutputManager.fileNameError("Laporan Akhir 2026"))
+        assertNull(OutputManager.fileNameError("x".repeat(OutputManager.MAX_BASE_NAME_LENGTH)))
+    }
 }

@@ -31,6 +31,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.TextFieldValue
+import com.morph.app.MorphPrefs
+import com.morph.app.core.OutputManager
+import com.morph.app.ui.components.FileNameField
+import com.morph.app.ui.components.fileNameErrorText
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -71,6 +77,7 @@ fun BottomSheetConverter(
     val strings = AppStrings.current
     val scheme = MaterialTheme.colorScheme
     val morphColors = LocalMorphColors.current
+    val focusManager = LocalFocusManager.current
 
     val totalSize = remember(selectedFiles) { selectedFiles.sumOf { it.sizeBytes } }
 
@@ -119,6 +126,31 @@ fun BottomSheetConverter(
             }
         }
     }
+
+    // PBI 6.1: when everything ends in ONE file, the user can name it. A batch keeps every file's own
+    // name; Rename in History covers changes after the fact.
+    val keepOriginalName = remember { MorphPrefs(context).keepOriginalName }
+    val singleOutput: Pair<String, String>? = run {
+        val outputs = mutableListOf<Pair<String, String>>() // (input the output is named after, extension)
+        if (crossMergeActive) {
+            selectedFiles.firstOrNull { it.fileName.substringAfterLast('.', "").trim().lowercase() in crossMergeGroups }
+                ?.let { outputs += it.fileName to "pdf" }
+        }
+        groupedFiles.forEach { (srcExt, files) ->
+            if (crossMergeActive && srcExt in crossMergeGroups) return@forEach
+            val target = targetFormatPerGroup[srcExt]?.takeIf { it.isNotBlank() } ?: return@forEach
+            val merges = srcExt in listOf("png", "jpg", "jpeg", "webp") && target.equals("pdf", ignoreCase = true) &&
+                files.size > 1 && (pdfMergeOptionPerGroup[srcExt] ?: true)
+            if (merges) outputs += files.first().fileName to "pdf" else files.forEach { outputs += it.fileName to target.lowercase() }
+        }
+        outputs.singleOrNull()
+    }
+    val defaultOutputBase = singleOutput?.let { OutputManager.sanitizedBaseName(it.first) } ?: ""
+    var outputNameField by remember(defaultOutputBase) { mutableStateOf(TextFieldValue(defaultOutputBase)) }
+    val typedOutputName = outputNameField.text.trim()
+    // Empty means "use the original name", so only characters and length can block Convert
+    val outputNameError = if (singleOutput == null || typedOutputName.isEmpty()) null else OutputManager.fileNameError(typedOutputName)
+    val customOutputName = typedOutputName.takeIf { singleOutput != null && it.isNotEmpty() && it != defaultOutputBase }
 
     // Builds the queue exactly as before the redesign; only the surrounding UI changed
     val startConversion: () -> Unit = {
@@ -186,6 +218,11 @@ fun BottomSheetConverter(
                     )
                 }
             }
+        }
+
+        // PBI 6.1: the typed name belongs to the single job this sheet creates
+        if (customOutputName != null && requests.size == 1) {
+            requests[0] = requests[0].copy(outputBaseName = customOutputName)
         }
 
         ConversionQueueManager.addJobs(requests)
@@ -259,6 +296,25 @@ fun BottomSheetConverter(
                 .padding(horizontal = MorphSpace.screen),
             verticalArrangement = Arrangement.spacedBy(MorphSpace.m)
         ) {
+            // PBI 6.1: one output, one name to choose, first thing in the sheet so it is seen. The
+            // extension (and the keep-name marker) sits after the field: the typed text is the name.
+            AnimatedVisibility(
+                visible = singleOutput != null,
+                enter = fadeIn(MorphMotion.medium()) + expandVertically(MorphMotion.medium()),
+                exit = fadeOut(MorphMotion.fast()) + shrinkVertically(MorphMotion.medium())
+            ) {
+                FileNameField(
+                    value = outputNameField,
+                    onValueChange = { outputNameField = it },
+                    suffix = singleOutput?.let { (if (keepOriginalName) "" else "_morph_converted") + ".${it.second}" } ?: "",
+                    label = strings.outputNameLabel,
+                    placeholder = defaultOutputBase,
+                    errorText = fileNameErrorText(outputNameError),
+                    supportingText = strings.outputNameHint,
+                    onDone = { focusManager.clearFocus() }
+                )
+            }
+
             Text(
                 strings.targetFormatHeader,
                 style = MaterialTheme.typography.titleSmall,
@@ -495,6 +551,7 @@ fun BottomSheetConverter(
                     }
                 }
             }
+
         }
 
         // --- CTA ---
@@ -523,7 +580,7 @@ fun BottomSheetConverter(
         ) {
             Button(
                 onClick = startConversion,
-                enabled = allGroupsConfigured,
+                enabled = allGroupsConfigured && outputNameError == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)

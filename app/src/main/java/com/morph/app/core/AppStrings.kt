@@ -207,6 +207,18 @@ interface Strings {
     val formatsToLabel: String
     fun processingFile(name: String): String
     val convertOnDeviceNote: String
+    // PBI 6.1: output name & rename
+    val outputNameLabel: String
+    val outputNameHint: String
+    val actionRename: String
+    val renameDialogTitle: String
+    val fileNameLabel: String
+    val btnSave: String
+    val fileNameEmpty: String
+    val fileNameInvalidChars: String
+    fun fileNameTooLong(max: Int): String
+    val renameNameTaken: String
+    val renameFailed: String
     fun btnConvertBatch(count: Int): String
     fun btnMergeAndConvert(count: Int): String
 
@@ -530,6 +542,17 @@ object IndonesianStrings : Strings {
     override val formatsToLabel = "Ke"
     override fun processingFile(name: String) = "Sedang memproses: $name"
     override val convertOnDeviceNote = "Konversi berjalan di perangkat ini."
+    override val outputNameLabel = "Nama file hasil"
+    override val outputNameHint = "Ubah jika ingin memakai nama lain."
+    override val actionRename = "Ubah nama"
+    override val renameDialogTitle = "Ubah nama file"
+    override val fileNameLabel = "Nama file"
+    override val btnSave = "Simpan"
+    override val fileNameEmpty = "Nama file tidak boleh kosong."
+    override val fileNameInvalidChars = "Nama file tidak boleh berisi \\ / : * ? \" < > |"
+    override fun fileNameTooLong(max: Int) = "Nama file maksimal $max karakter."
+    override val renameNameTaken = "Nama ini sudah dipakai file lain di folder yang sama."
+    override val renameFailed = "Gagal mengubah nama file."
     override fun btnConvertBatch(count: Int) = "Konversi ($count File)"
     override fun btnMergeAndConvert(count: Int) = "Gabung & Konversi ($count File)"
 
@@ -851,6 +874,17 @@ object EnglishStrings : Strings {
     override val formatsToLabel = "To"
     override fun processingFile(name: String) = "Processing: $name"
     override val convertOnDeviceNote = "Conversion runs on this device."
+    override val outputNameLabel = "Output file name"
+    override val outputNameHint = "Edit it to save under a different name."
+    override val actionRename = "Rename"
+    override val renameDialogTitle = "Rename file"
+    override val fileNameLabel = "File name"
+    override val btnSave = "Save"
+    override val fileNameEmpty = "File name can't be empty."
+    override val fileNameInvalidChars = "File names can't contain \\ / : * ? \" < > |"
+    override fun fileNameTooLong(max: Int) = "File names can be at most $max characters."
+    override val renameNameTaken = "Another file in this folder already uses this name."
+    override val renameFailed = "Couldn't rename the file."
     override fun btnConvertBatch(count: Int) = "Convert ($count Files)"
     override fun btnMergeAndConvert(count: Int) = "Merge & Convert ($count Files)"
 

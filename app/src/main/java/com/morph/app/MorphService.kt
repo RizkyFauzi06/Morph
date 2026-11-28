@@ -161,6 +161,7 @@ class MorphService : Service() {
                             inputUris = allUris,
                             originalFileName = job.originalFileName,
                             qualityPreset = job.qualityPreset,
+                            outputBaseName = job.outputBaseName,
                             onProgress = { stepMsg, percent ->
                                 ConversionQueueManager.updateJobProgress(job.id, percent, stepMsg)
                                 if (!MainActivity.isAppInForeground && !isCancelled) {
@@ -184,6 +185,7 @@ class MorphService : Service() {
                             },
                             videoResolution = job.videoResolution,
                             videoFps = job.videoFps,
+                            outputBaseName = job.outputBaseName,
                             onResultDetail = { resultDetail = it }
                         )
                     }

@@ -189,10 +189,13 @@ object MorphEngine {
         onProgress: (String, Int) -> Unit,
         videoResolution: Int = 0, // PBI 5.2: target short side (1080/720/480), 0 = original
         videoFps: Int = 0, // PBI 5.2: 60/30/24, 0 = original
-        onResultDetail: (String) -> Unit = {} // HFX-5: e.g. PDF size comparison
+        outputBaseName: String? = null, // PBI 6.1: name the user typed, without extension
+        onResultDetail: (String) -> Unit = {} // HFX-5: e.g. PDF size comparison (kept last: callers pass it as a trailing lambda)
     ): String = withContext(Dispatchers.IO) {
+        // Routing reads the real input name; everything below names its output after outputName
         val inputExt = originalFileName.substringAfterLast('.', "").trim().lowercase()
         val targetExt = outputExtension.trim().removePrefix(".").lowercase()
+        val outputName = OutputManager.outputNameFor(originalFileName, outputBaseName)
         activeJob = coroutineContext[Job]
 
         val resultDeferred = CompletableDeferred<String>()
@@ -200,48 +203,48 @@ object MorphEngine {
         try {
             when (routeFor(inputExt, targetExt)) {
                 Route.PDF_TO_IMAGES -> {
-                    convertPdfToImages(context, inputUri, targetExt, originalFileName, qualityPreset, onProgress,
+                    convertPdfToImages(context, inputUri, targetExt, outputName, qualityPreset, onProgress,
                         { path -> resultDeferred.complete(path) },
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
                 }
                 Route.PDF_COMPRESS -> {
-                    compressPdf(context, inputUri, originalFileName, qualityPreset, onProgress, onResultDetail,
+                    compressPdf(context, inputUri, outputName, qualityPreset, onProgress, onResultDetail,
                         { path -> resultDeferred.complete(path) },
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
                 }
                 Route.IMAGES_TO_PDF -> {
                     resultDeferred.complete(
-                        mergeImagesToPdf(context, listOf(inputUri), originalFileName, onProgress = onProgress)
+                        writeImagesToPdf(context, listOf(inputUri), outputName, onProgress = onProgress)
                     )
                 }
                 Route.SVG_TO_IMAGE -> {
-                    convertSvgToImage(context, inputUri, targetExt, originalFileName, qualityPreset, onProgress,
+                    convertSvgToImage(context, inputUri, targetExt, outputName, qualityPreset, onProgress,
                         { path -> resultDeferred.complete(path) },
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
                 }
                 Route.EPUB_TO_TXT -> {
-                    convertEpubToTxt(context, inputUri, originalFileName, onProgress,
+                    convertEpubToTxt(context, inputUri, outputName, onProgress,
                         { path -> resultDeferred.complete(path) },
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
                 }
                 Route.TXT_TO_EPUB -> {
-                    convertTxtToEpub(context, inputUri, originalFileName, onProgress,
+                    convertTxtToEpub(context, inputUri, outputName, onProgress,
                         { path -> resultDeferred.complete(path) },
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
                 }
                 Route.IMAGE -> {
-                    convertImageNatively(context, inputUri, targetExt, originalFileName, qualityPreset, onProgress,
+                    convertImageNatively(context, inputUri, targetExt, outputName, qualityPreset, onProgress,
                         { path -> resultDeferred.complete(path) },
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
                 }
                 Route.MEDIA -> {
-                    convertMediaWithFFmpeg(context, inputUri, inputExt, targetExt, originalFileName, qualityPreset, videoResolution, videoFps, onProgress, onResultDetail,
+                    convertMediaWithFFmpeg(context, inputUri, inputExt, targetExt, outputName, qualityPreset, videoResolution, videoFps, onProgress, onResultDetail,
                         { path -> resultDeferred.complete(path) },
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
@@ -1118,6 +1121,20 @@ object MorphEngine {
         inputUris: List<Uri>,
         originalFileName: String,
         qualityPreset: Int = 0,
+        outputBaseName: String? = null, // PBI 6.1: name the user typed, without extension
+        onProgress: (String, Int) -> Unit
+    ): String = writeImagesToPdf(
+        context, inputUris,
+        OutputManager.outputNameFor(originalFileName, outputBaseName),
+        qualityPreset, onProgress
+    )
+
+    /** [outputName] is the input name or the one the user typed (OutputManager.outputNameFor). */
+    private suspend fun writeImagesToPdf(
+        context: Context,
+        inputUris: List<Uri>,
+        outputName: String,
+        qualityPreset: Int = 0,
         onProgress: (String, Int) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val strings = AppStrings.get()
@@ -1149,7 +1166,7 @@ object MorphEngine {
                 }
             }
 
-            val finalPath = OutputManager.finalizeOutput(context, tempOutput, originalFileName, "pdf")
+            val finalPath = OutputManager.finalizeOutput(context, tempOutput, outputName, "pdf")
             OutputManager.cleanTempFiles(tempOutput)
 
             if (finalPath != null) {

@@ -56,6 +56,7 @@ import com.morph.app.core.FileCategory
 import com.morph.app.core.FileCategoryManager
 import com.morph.app.core.JobStatus
 import com.morph.app.core.MorphOutputFile
+import com.morph.app.core.OutputManager
 import com.morph.app.ui.components.*
 import com.morph.app.ui.theme.LocalMorphColors
 import com.morph.app.ui.theme.LocalReduceMotion
@@ -89,6 +90,7 @@ fun HomeScreen(
     onFileClick: (MorphOutputFile) -> Unit,
     onShareFile: (MorphOutputFile) -> Unit,
     onDeleteFile: (MorphOutputFile) -> Unit,
+    onRenameFile: suspend (MorphOutputFile, String) -> OutputManager.RenameResult,
     onRetryConversion: (android.net.Uri, String) -> Unit,
     modifier: Modifier = Modifier,
     isBatteryUnrestricted: Boolean = true,
@@ -351,6 +353,7 @@ fun HomeScreen(
                                 onClick = { onFileClick(file) },
                                 onShare = { onShareFile(file) },
                                 onDelete = { onDeleteFile(file) },
+                                onRename = { newName -> onRenameFile(file, newName) },
                                 modifier = Modifier.animateItem(
                                     fadeInSpec = MorphMotion.medium(),
                                     placementSpec = MorphMotion.medium(),
