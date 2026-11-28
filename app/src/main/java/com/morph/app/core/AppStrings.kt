@@ -256,9 +256,6 @@ interface Strings {
     val queueFailed: String
     val serviceRunningTitle: String
     val servicePreparingQueue: String
-    val serviceStartingConversion: String
-    fun notifConvertingBatchTitle(curr: Int, total: Int, name: String): String
-    fun notifConvertingSingleTitle(name: String, format: String): String
     val notifActionCancelAll: String
     val notifSuccessTitle: String
     val notifPartialTitle: String
@@ -588,11 +585,6 @@ object IndonesianStrings : Strings {
     override val queueFailed = "Konversi Gagal"
     override val serviceRunningTitle = "Morph Berjalan"
     override val servicePreparingQueue = "Menyiapkan antrean konversi..."
-    override val serviceStartingConversion = "Memulai konversi..."
-    override fun notifConvertingBatchTitle(curr: Int, total: Int, name: String) =
-        "Mengonversi ($curr/$total): $name"
-    override fun notifConvertingSingleTitle(name: String, format: String) =
-        "Mengonversi $name → ${format.uppercase()}"
     override val notifActionCancelAll = "Batal Semua"
     override val notifSuccessTitle = "✅ Konversi Selesai"
     override val notifPartialTitle = "⚠️ Konversi Selesai Sebagian"
@@ -920,11 +912,6 @@ object EnglishStrings : Strings {
     override val queueFailed = "Conversion Failed"
     override val serviceRunningTitle = "Morph Running"
     override val servicePreparingQueue = "Preparing conversion queue..."
-    override val serviceStartingConversion = "Starting conversion..."
-    override fun notifConvertingBatchTitle(curr: Int, total: Int, name: String) =
-        "Converting ($curr/$total): $name"
-    override fun notifConvertingSingleTitle(name: String, format: String) =
-        "Converting $name → ${format.uppercase()}"
     override val notifActionCancelAll = "Cancel All"
     override val notifSuccessTitle = "✅ Conversion Completed"
     override val notifPartialTitle = "⚠️ Conversion Partially Completed"
