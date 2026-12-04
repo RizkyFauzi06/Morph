@@ -191,6 +191,7 @@ class MorphService : Service() {
                             videoResolution = job.videoResolution,
                             videoFps = job.videoFps,
                             outputBaseName = job.outputBaseName,
+                            trim = job.trim,
                             onResultDetail = { resultDetail = it }
                         )
                     }

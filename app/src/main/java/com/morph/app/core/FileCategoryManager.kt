@@ -37,7 +37,7 @@ data class FileCategoryColors(
 object FileCategoryManager {
 
     private val imageExtensions = setOf(
-        "png", "jpg", "jpeg", "webp", "bmp", "gif", "svg", "heic", "heif", "ico", "tiff", "tif"
+        "png", "jpg", "jpeg", "webp", "bmp", "gif", "svg", "heic", "heif", "ico", "tiff", "tif", "dds"
     )
 
     private val videoExtensions = setOf(

@@ -38,6 +38,10 @@ interface Strings {
     val videoFpsTitle: String
     val optionOriginal: String
     val videoOptionsDisableInstant: String
+    val trimTitle: String
+    val trimWholeClip: String
+    fun trimKeptLength(length: String): String
+    val trimDisablesInstant: String
 
     // HFX-5 & PBI 5.4
     fun pdfCompressionResult(sizeChange: String): String
@@ -299,6 +303,7 @@ interface Strings {
     fun instantSkippedRotation(target: String): String
     fun instantSkippedCodec(target: String): String
     val instantSkippedGeneric: String
+    val instantSkippedTrim: String
     fun pdfAlreadyOptimal(size: String): String
     val crossMergePdfTitle: String
     fun crossMergePdfDesc(parts: String, total: Int): String
@@ -316,6 +321,8 @@ interface Strings {
     val engineRenderingSvg: String
     val engineCompressingSvgOut: String
     val engineErrSaveSvg: String
+    val engineReadingTexture: String
+    val engineErrDdsUnsupported: String
     val engineReadingEpub: String
     val engineErrReadEpub: String
     val engineSavingEpubTxt: String
@@ -377,6 +384,10 @@ object IndonesianStrings : Strings {
     override val videoFpsTitle = "Frame Rate"
     override val optionOriginal = "Asli"
     override val videoOptionsDisableInstant = "Mengubah resolusi atau frame rate memerlukan encoding ulang, jadi mode Instan diganti ke kualitas Tinggi."
+    override val trimTitle = "Potong video"
+    override val trimWholeClip = "Seluruh video"
+    override fun trimKeptLength(length: String) = "Durasi hasil $length"
+    override val trimDisablesInstant = "Memotong video memerlukan encoding ulang agar potongannya tepat, jadi mode Instan diganti ke kualitas Tinggi."
     override fun pdfCompressionResult(sizeChange: String) = "Ukuran PDF: $sizeChange"
     override val engineReadingTxt = "Membaca file teks..."
     override val engineBuildingEpub = "Menyusun bab EPUB..."
@@ -629,6 +640,7 @@ object IndonesianStrings : Strings {
     override fun instantSkippedRotation(target: String) = "Mode Instan tidak dipakai: video ini direkam dengan rotasi (misalnya potret), dan $target tidak menyimpan rotasi sehingga hasil salinan akan miring. Video di-encode ulang. Pilih MP4 atau MOV untuk mode Instan."
     override fun instantSkippedCodec(target: String) = "Mode Instan tidak dipakai: codec video atau audio file ini tidak didukung $target, jadi video di-encode ulang."
     override val instantSkippedGeneric = "Mode Instan tidak bisa dipakai untuk file ini, jadi video di-encode ulang."
+    override val instantSkippedTrim = "Mode Instan tidak dipakai: video yang dipotong di-encode ulang agar potongannya tepat."
     override fun pdfAlreadyOptimal(size: String) = "PDF ini sudah optimal ($size) dan tidak bisa diperkecil lagi. File asli tetap dipakai, tidak ada file baru yang disimpan."
     override val crossMergePdfTitle = "Gabungkan semua gambar ke satu PDF"
     override fun crossMergePdfDesc(parts: String, total: Int) = "$parts jadi satu PDF berisi $total halaman, urut sesuai pilihan Anda."
@@ -646,6 +658,8 @@ object IndonesianStrings : Strings {
     override val engineRenderingSvg = "Merender vektor SVG ke kanvas..."
     override val engineCompressingSvgOut = "Mengompresi gambar output..."
     override val engineErrSaveSvg = "Gagal menyimpan gambar SVG"
+    override val engineReadingTexture = "Membaca tekstur DDS..."
+    override val engineErrDdsUnsupported = "Jenis kompresi tekstur DDS ini belum didukung."
     override val engineReadingEpub = "Membaca berkas EPUB..."
     override val engineErrReadEpub = "Tidak dapat membaca berkas EPUB."
     override val engineSavingEpubTxt = "Menyimpan teks hasil ekstraksi..."
@@ -704,6 +718,10 @@ object EnglishStrings : Strings {
     override val videoFpsTitle = "Frame Rate"
     override val optionOriginal = "Original"
     override val videoOptionsDisableInstant = "Changing resolution or frame rate needs re-encoding, so Instant mode switches to High quality."
+    override val trimTitle = "Trim video"
+    override val trimWholeClip = "Whole video"
+    override fun trimKeptLength(length: String) = "Result length $length"
+    override val trimDisablesInstant = "Trimming needs re-encoding so the cut lands exactly, so Instant mode switches to High quality."
     override fun pdfCompressionResult(sizeChange: String) = "PDF size: $sizeChange"
     override val engineReadingTxt = "Reading text file..."
     override val engineBuildingEpub = "Building EPUB chapters..."
@@ -956,6 +974,7 @@ object EnglishStrings : Strings {
     override fun instantSkippedRotation(target: String) = "Instant mode was not used: this video was recorded rotated (for example portrait), and $target can't store rotation, so a copy would play sideways. It was re-encoded instead. Choose MP4 or MOV for Instant."
     override fun instantSkippedCodec(target: String) = "Instant mode was not used: this file's video or audio codec isn't supported by $target, so it was re-encoded."
     override val instantSkippedGeneric = "Instant mode couldn't be used for this file, so it was re-encoded."
+    override val instantSkippedTrim = "Instant mode was not used: a trimmed video is re-encoded so the cut lands exactly."
     override fun pdfAlreadyOptimal(size: String) = "This PDF is already optimal ($size) and can't be made smaller. The original is kept and no new file was saved."
     override val crossMergePdfTitle = "Combine all images into one PDF"
     override fun crossMergePdfDesc(parts: String, total: Int) = "$parts become one PDF with $total pages, in the order you picked them."
@@ -973,6 +992,8 @@ object EnglishStrings : Strings {
     override val engineRenderingSvg = "Rendering SVG vector to canvas..."
     override val engineCompressingSvgOut = "Compressing output image..."
     override val engineErrSaveSvg = "Failed to save SVG image"
+    override val engineReadingTexture = "Reading DDS texture..."
+    override val engineErrDdsUnsupported = "This DDS texture's compression isn't supported yet."
     override val engineReadingEpub = "Reading EPUB file..."
     override val engineErrReadEpub = "Cannot read EPUB file."
     override val engineSavingEpubTxt = "Saving extracted text..."

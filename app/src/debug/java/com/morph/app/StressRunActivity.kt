@@ -30,6 +30,7 @@ import com.morph.app.core.EpubBuilder
 import com.morph.app.core.EpubParser
 import com.morph.app.core.MorphOutputFile
 import com.morph.app.core.OutputManager
+import com.morph.app.core.TrimRange
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +42,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.abs
@@ -57,7 +60,7 @@ import kotlin.random.Random
  * each output and deletes it again. Results: logcat tag "MorphStress" and
  * Android/data/com.morph.app/files/stress_report.txt.
  *
- *   adb shell am start -n com.morph.app/.StressRunActivity [--es only video|audio|image|doc|special]
+ *   adb shell am start -n com.morph.app/.StressRunActivity [--es only video|audio|image|doc|special|trim]
  */
 class StressRunActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -90,7 +93,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
 
     private class Case(
         val input: File, val target: String, val preset: Int = 0, val res: Int = 0, val fps: Int = 0,
-        val expectFail: Boolean = false, val check: ((File) -> String?)? = null
+        val expectFail: Boolean = false, val check: ((File) -> String?)? = null, val trim: TrimRange? = null
     )
 
     private fun log(line: String) {
@@ -113,6 +116,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         if (wants("image")) imageCases()
         if (wants("doc")) documentCases()
         if (wants("special")) specialCases()
+        if (wants("trim")) trimCases()
         if (only == "diag") diagCases()
         if (only == "vp9hw") vp9HardwareCases()
         if (only == "fps") fpsCases()
@@ -234,6 +238,9 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             gen("i_anim.gif", "-f lavfi -i testsrc2=size=160x120:rate=5:duration=1"),
             gen("i.ico", "-f lavfi -i testsrc2=size=64x64:rate=1:duration=1 -frames:v 1 -pix_fmt rgba -c:v png -f ico"),
             gen("i_huge.jpg", "-f lavfi -i testsrc2=size=8600x4800:rate=1:duration=1 -frames:v 1 -q:v 6"),
+            // PBI 6.3: textures Android can't decode; FFmpeg turns them into PNG
+            dds("i_dxt1.dds", 64, 48, "DXT1", data = dxt1Blocks(64, 48)),
+            dds("i_rgba.dds", 32, 32, null, data = bgraGradient(32, 32)),
             File(root, "i.svg").apply {
                 writeText("""<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="#09f"/><circle cx="150" cy="100" r="60" fill="#f30"/><text x="20" y="190">Morph</text></svg>""")
             }
@@ -248,11 +255,27 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             val px = bmp?.getPixel(2, 2)
             if (px != null && Color.red(px) > 240 && Color.green(px) > 240 && Color.blue(px) > 240) null else "transparent corner is not white: ${px?.let { Integer.toHexString(it) }}"
         }
+        val keepsDdsSizeAndAlpha: (File) -> String? = { out ->
+            val bmp = BitmapFactory.decodeFile(out.absolutePath)
+            when {
+                bmp == null -> "PNG does not decode"
+                bmp.width != 32 || bmp.height != 32 -> "size ${bmp.width}x${bmp.height}, wanted 32x32"
+                Color.alpha(bmp.getPixel(0, 0)) > 16 || Color.alpha(bmp.getPixel(31, 0)) < 239 ->
+                    "alpha lost: ${Integer.toHexString(bmp.getPixel(0, 0))} .. ${Integer.toHexString(bmp.getPixel(31, 0))}"
+                else -> null
+            }
+        }
         for (input in inputs) for (target in ConversionCapabilityManager.getTargetFormats(input.name)) {
-            val check = if (input.name == "i_alpha.png" && target in setOf("jpg", "bmp")) whiteBehindAlpha else null
+            val check = when {
+                input.name == "i_alpha.png" && target in setOf("jpg", "bmp") -> whiteBehindAlpha
+                input.name == "i_rgba.dds" -> keepsDdsSizeAndAlpha
+                else -> null
+            }
             runCase(Case(input, target, 0, check = check))
             if (target in setOf("jpg", "webp")) runCase(Case(input, target, 2))
         }
+        // BC7 (DX10 header): FFmpeg's DDS decoder doesn't read it, so Morph must say so
+        runCase(Case(dds("i_bc7.dds", 16, 16, "DX10", dxgiFormat = 98, data = ByteArray(16 * 16)), "png", expectFail = true))
         // Many photos into one PDF: size compared to the photos themselves
         val dir = File(root, "album").apply { mkdirs() }
         if (ffmpeg("-f lavfi -i testsrc2=size=1600x1200:rate=30:duration=1 -q:v 4 \"${dir.absolutePath}/p_%02d.jpg\"")) {
@@ -457,14 +480,88 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
 
     // ---------------------------------------------------------------- run + check
 
+    /** PBI 6.3 (only = "trim"): the kept length on every H.264 path, Instant, GIF and audio targets. */
+    private suspend fun trimCases() {
+        log("--- trim")
+        val cut = TrimRange(2_000, 6_500) // 4.5 s of a 10 s clip
+        val av = "-map 0:v -map 1:a -c:v libopenh264 -b:v 2M -c:a aac -ac 2"
+        val inputs = listOfNotNull(
+            gen("t_h264_aac.mp4", "${video("1280x720", 30, 10)} ${tone(10)} $av"),
+            gen("t_land.mp4", "${video("1280x720", 30, 10)} ${tone(10)} $av")?.let { land ->
+                File(root, "t_portrait.mp4").takeIf { ffmpeg("-display_rotation 90 -i \"${land.absolutePath}\" -c copy \"${it.absolutePath}\"") }
+                    .also { land.delete() }
+            },
+            gen("t_noaudio.mp4", "${video("854x480", 30, 10)} -c:v libopenh264 -b:v 1M")
+        )
+        for (input in inputs) for ((target, preset) in listOf("mp4" to 0, "mkv" to 0, "mkv" to 3, "mov" to 1, "webm" to 1, "gif" to 0, "mp3" to 0, "m4a" to 3)) {
+            val noTrack = input.name == "t_noaudio.mp4" && ConversionCapabilityManager.isAudioOnlyTarget(target)
+            runCase(Case(input, target, preset, expectFail = noTrack, trim = cut, check = { out -> keptLengthProblem(out, cut, target) }))
+        }
+    }
+
+    /** The container and every stream that reports a length must hold the cut, not the whole clip. */
+    private fun keptLengthProblem(out: File, cut: TrimRange, target: String): String? {
+        val info = FFprobeKit.getMediaInformation(out.absolutePath).mediaInformation ?: return "output can't be probed"
+        val wanted = cut.durationMs / 1000.0
+        val slack = if (target == "gif") 0.25 else 0.15
+        // A stream that starts late plays out of sync (MKV once put the video 2 s after the audio)
+        info.streams.firstNotNullOfOrNull { st ->
+            st.allProperties?.optString("start_time")?.toDoubleOrNull()?.takeIf { it > 0.1 }?.let { "${st.type} starts at ${"%.2f".format(it)} s" }
+        }?.let { return it }
+        val lengths = listOf("container" to info.duration?.toDoubleOrNull()) +
+            info.streams.map { "${it.type} stream" to it.allProperties?.optString("duration")?.toDoubleOrNull() }
+        return lengths.firstNotNullOfOrNull { (what, seconds) ->
+            seconds?.takeIf { abs(it - wanted) > slack }?.let { "$what is ${"%.2f".format(it)} s, wanted ${"%.2f".format(wanted)} s" }
+        }
+    }
+
+    /** A minimal DDS texture; [fourCC] null writes uncompressed 32-bit BGRA with alpha. */
+    private fun dds(name: String, width: Int, height: Int, fourCC: String?, dxgiFormat: Int = 0, data: ByteArray): File {
+        val dx10 = fourCC == "DX10"
+        val buf = ByteBuffer.allocate(128 + (if (dx10) 20 else 0) + data.size).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("DDS ".toByteArray())
+        // Header: size, flags (caps|height|width|pixelformat + linear size or pitch), height, width, pitch, depth, mips
+        buf.putInt(124).putInt(0x1007 or if (fourCC != null) 0x80000 else 0x8).putInt(height).putInt(width)
+            .putInt(if (fourCC != null) data.size else width * 4).putInt(0).putInt(0)
+        repeat(11) { buf.putInt(0) }
+        buf.putInt(32) // pixel format size
+        if (fourCC != null) {
+            buf.putInt(0x4).put(fourCC.toByteArray()).putInt(0).putInt(0).putInt(0).putInt(0).putInt(0)
+        } else {
+            buf.putInt(0x41).putInt(0).putInt(32).putInt(0x00ff0000).putInt(0x0000ff00).putInt(0x000000ff).putInt(0xff000000.toInt())
+        }
+        buf.putInt(0x1000).putInt(0).putInt(0).putInt(0).putInt(0) // caps = texture
+        if (dx10) buf.putInt(dxgiFormat).putInt(3).putInt(0).putInt(1).putInt(0) // 2D, one image
+        buf.put(data)
+        return File(root, name).apply { writeBytes(buf.array()) }
+    }
+
+    /** DXT1 blocks, each one solid colour (index 0), a different colour per block. */
+    private fun dxt1Blocks(width: Int, height: Int): ByteArray {
+        val blocks = (width / 4) * (height / 4)
+        val buf = ByteBuffer.allocate(blocks * 8).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(blocks) { i -> buf.putShort(((i * 2654435761L) and 0xffff).toInt().toShort()).putShort(0).putInt(0) }
+        return buf.array()
+    }
+
+    /** BGRA pixels; alpha runs from 0 on the left to 255 on the right. */
+    private fun bgraGradient(width: Int, height: Int): ByteArray = ByteArray(width * height * 4).also { px ->
+        for (y in 0 until height) for (x in 0 until width) {
+            val o = (y * width + x) * 4
+            px[o] = (x * 8).toByte(); px[o + 1] = (y * 8).toByte(); px[o + 2] = 0x80.toByte()
+            px[o + 3] = (x * 255 / (width - 1)).toByte()
+        }
+    }
+
     private suspend fun runCase(c: Case) {
-        val label = "${c.input.name} -> ${c.target} p${c.preset}" + (if (c.res > 0) " ${c.res}p" else "") + (if (c.fps > 0) " ${c.fps}fps" else "")
+        val label = "${c.input.name} -> ${c.target} p${c.preset}" + (if (c.res > 0) " ${c.res}p" else "") + (if (c.fps > 0) " ${c.fps}fps" else "") +
+            (c.trim?.let { " trim ${it.startMs}-${it.endMs}ms" } ?: "")
         val before = outputKeys()
         var detail: String? = null
         val t0 = SystemClock.elapsedRealtime()
         val result = withTimeoutOrNull(300_000) {
             runCatching {
-                MorphEngine.executeConversion(ctx, uriOf(c.input), c.target, c.input.name, c.preset, { _, _ -> }, c.res, c.fps) { detail = it }
+                MorphEngine.executeConversion(ctx, uriOf(c.input), c.target, c.input.name, c.preset, { _, _ -> }, c.res, c.fps, trim = c.trim) { detail = it }
             }
         } ?: run {
             MorphEngine.cancelCurrentConversion()
@@ -485,7 +582,8 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         } catch (e: Exception) {
             "check crashed: $e"
         }
-        record(label, problem, ms, out?.length() ?: 0, listOfNotNull(detail, mediaNote(c, out)).joinToString("; "))
+        val failNote = result.exceptionOrNull()?.message?.takeIf { c.expectFail }
+        record(label, problem, ms, out?.length() ?: 0, listOfNotNull(detail, failNote, mediaNote(c, out)).joinToString("; "))
         created.forEach { OutputManager.deleteOutputFile(ctx, it) }
         if (out != null && out.parentFile == root) out.delete()
     }
@@ -530,10 +628,10 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             if (v != null) return "video kept in an audio file"
             if (audio.size != 1) return "${audio.size} audio streams"
         }
-        val srcDur = src?.duration?.toDoubleOrNull() ?: 0.0
+        val srcDur = c.trim?.let { it.durationMs / 1000.0 } ?: src?.duration?.toDoubleOrNull() ?: 0.0
         val outDur = info.duration?.toDoubleOrNull() ?: 0.0
         if (srcDur > 0 && outDur > 0 && abs(srcDur - outDur) > maxOf(0.5, srcDur * 0.1)) return "duration ${"%.2f".format(srcDur)} s -> ${"%.2f".format(outDur)} s"
-        if (target in videoTargets && target != "gif" && v != null) frameProblem(out, v, info, if (c.fps == 0) frameCount(c.input) else -1)?.let { return it }
+        if (target in videoTargets && target != "gif" && v != null) frameProblem(out, v, info, if (c.fps == 0 && c.trim == null) frameCount(c.input) else -1)?.let { return it }
         return decodeProblem(out, target in videoTargets)
     }
 

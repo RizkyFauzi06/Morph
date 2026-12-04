@@ -1,6 +1,8 @@
 package com.morph.app.ui.screens
 
+import android.content.Context
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -49,6 +51,10 @@ import com.morph.app.core.ConversionJobRequest
 import com.morph.app.core.ConversionQueueManager
 import com.morph.app.core.FileCategoryManager
 import com.morph.app.core.SelectedFileItem
+import com.morph.app.core.TrimRange
+import com.morph.app.core.formatClipTime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.morph.app.ui.components.FileTypeTile
 import com.morph.app.ui.components.MorphCard
 import com.morph.app.ui.components.MorphChoicePill
@@ -152,6 +158,18 @@ fun BottomSheetConverter(
     val outputNameError = if (singleOutput == null || typedOutputName.isEmpty()) null else OutputManager.fileNameError(typedOutputName)
     val customOutputName = typedOutputName.takeIf { singleOutput != null && it.isNotEmpty() && it != defaultOutputBase }
 
+    // PBI 6.3: a single video can be trimmed. Its length is read off the main thread; 0 = unknown, no trim UI.
+    val trimSource = selectedFiles.singleOrNull()?.takeIf {
+        FileCategoryManager.isVideo(it.fileName.substringAfterLast('.', "").trim().lowercase()) || it.mimeType.startsWith("video/")
+    }
+    var clipDurationMs by remember(trimSource?.uri) { mutableLongStateOf(0L) }
+    var trimSelection by remember(trimSource?.uri) { mutableStateOf<ClosedFloatingPointRange<Float>?>(null) }
+    LaunchedEffect(trimSource?.uri) {
+        val uri = trimSource?.uri ?: return@LaunchedEffect
+        clipDurationMs = withContext(Dispatchers.IO) { readClipDurationMs(context, uri) }
+    }
+    val trim = trimSelection?.let { TrimRange.of(it.start.toLong(), it.endInclusive.toLong(), clipDurationMs) }
+
     // Builds the queue exactly as before the redesign; only the surrounding UI changed
     val startConversion: () -> Unit = {
         val requests = mutableListOf<ConversionJobRequest>()
@@ -183,8 +201,8 @@ fun BottomSheetConverter(
                 targetFormat.lowercase() in VIDEO_TARGETS
             val groupResolution = if (isVideoToVideo) resolutionPerGroup[srcExt] ?: 0 else 0
             val groupFps = if (isVideoToVideo) fpsPerGroup[srcExt] ?: 0 else 0
-            // Resolution/FPS changes need re-encoding, so Instant falls back to High
-            val effectiveQuality = if (groupQuality == 3 && (!isLossless || groupResolution > 0 || groupFps > 0)) 0 else groupQuality
+            // Resolution/FPS changes and trims need re-encoding, so Instant falls back to High
+            val effectiveQuality = if (groupQuality == 3 && (!isLossless || groupResolution > 0 || groupFps > 0 || trim != null)) 0 else groupQuality
 
             val isImageToPdf = srcExt in listOf("png", "jpg", "jpeg", "webp") && targetFormat.equals("pdf", ignoreCase = true)
             val shouldMerge = isImageToPdf && filesInGroup.size > 1 && (pdfMergeOptionPerGroup[srcExt] ?: true)
@@ -223,6 +241,9 @@ fun BottomSheetConverter(
         // PBI 6.1: the typed name belongs to the single job this sheet creates
         if (customOutputName != null && requests.size == 1) {
             requests[0] = requests[0].copy(outputBaseName = customOutputName)
+        }
+        if (trim != null && requests.size == 1 && requests[0].inputUri == trimSource?.uri) {
+            requests[0] = requests[0].copy(trim = trim)
         }
 
         ConversionQueueManager.addJobs(requests)
@@ -482,11 +503,23 @@ fun BottomSheetConverter(
                                     )
                                 }
                             }
-                            SheetSection(
-                                visible = isVideoToVideo && currentQuality == 3 &&
-                                    ((resolutionPerGroup[srcExt] ?: 0) > 0 || (fpsPerGroup[srcExt] ?: 0) > 0)
-                            ) {
+                            // PBI 6.3: keep part of a single video, whatever the target (audio too)
+                            SheetSection(visible = trimSource != null && clipDurationMs > 0 && currentTarget.isNotBlank()) {
+                                TrimControl(
+                                    durationMs = clipDurationMs,
+                                    selection = trimSelection ?: 0f..clipDurationMs.toFloat(),
+                                    trim = trim,
+                                    onChange = { trimSelection = it }
+                                )
+                            }
+                            val videoChangeBlocksInstant = isVideoToVideo && currentQuality == 3 &&
+                                ((resolutionPerGroup[srcExt] ?: 0) > 0 || (fpsPerGroup[srcExt] ?: 0) > 0)
+                            SheetSection(visible = videoChangeBlocksInstant) {
                                 SheetNote(strings.videoOptionsDisableInstant)
+                            }
+                            // One note at a time: the resolution note already says Instant switches to High
+                            SheetSection(visible = !videoChangeBlocksInstant && trim != null && currentQuality == 3 && isCurrentTargetLossless) {
+                                SheetNote(strings.trimDisablesInstant)
                             }
 
                             // Instant (lossless) is available for this route
@@ -608,6 +641,58 @@ fun BottomSheetConverter(
 }
 
 private val VIDEO_TARGETS = setOf("mp4", "mkv", "mov", "webm", "avi")
+
+/** Clip length from the container header, 0 when the provider or the file won't say. */
+private fun readClipDurationMs(context: Context, uri: Uri): Long {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(context, uri)
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+    } catch (e: Exception) {
+        0L
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+/** PBI 6.3: two thumbs over the clip; both at the ends keeps the whole video. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TrimControl(
+    durationMs: Long,
+    selection: ClosedFloatingPointRange<Float>,
+    trim: TrimRange?,
+    onChange: (ClosedFloatingPointRange<Float>) -> Unit
+) {
+    val strings = AppStrings.current
+    val scheme = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(MorphSpace.xs)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                strings.trimTitle,
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "${formatClipTime(selection.start.toLong())} – ${formatClipTime(selection.endInclusive.toLong())}",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant
+            )
+        }
+        RangeSlider(
+            value = selection,
+            onValueChange = onChange,
+            valueRange = 0f..durationMs.toFloat()
+        )
+        // Always one line, so the sheet doesn't jump when the first thumb moves
+        Text(
+            trim?.let { strings.trimKeptLength(formatClipTime(it.durationMs)) } ?: strings.trimWholeClip,
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant
+        )
+    }
+}
 
 /** Conditional sheet sections fade and unfold in place instead of popping in. */
 @Composable

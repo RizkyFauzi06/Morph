@@ -138,6 +138,10 @@ object ConversionCapabilityManager {
             originalExt == "svg" -> {
                 targets.addAll(listOf("png", "jpg", "webp"))
             }
+            // Game/3D textures: only FFmpeg reads them, and PNG keeps their alpha channel
+            originalExt == "dds" -> {
+                targets.add("png")
+            }
             originalExt == "epub" -> {
                 targets.addAll(listOf("txt"))
             }

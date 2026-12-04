@@ -36,7 +36,8 @@ data class ConversionJob(
     val videoResolution: Int = 0, // PBI 5.2: 0 = original, else target short side (1080/720/480)
     val videoFps: Int = 0, // PBI 5.2: 0 = original
     val resultDetail: String? = null, // HFX-5: e.g. "2.4 MB → 850 KB (-65%)"
-    val outputBaseName: String? = null // PBI 6.1: output name typed in the sheet, without extension
+    val outputBaseName: String? = null, // PBI 6.1: output name typed in the sheet, without extension
+    val trim: TrimRange? = null // PBI 6.3: part of the video to keep, null = whole clip
 )
 
 data class ConversionJobRequest(
@@ -48,7 +49,8 @@ data class ConversionJobRequest(
     val extraInputUris: List<Uri> = emptyList(),
     val videoResolution: Int = 0,
     val videoFps: Int = 0,
-    val outputBaseName: String? = null
+    val outputBaseName: String? = null,
+    val trim: TrimRange? = null
 )
 
 data class SelectedFileItem(
@@ -118,7 +120,8 @@ object ConversionQueueManager {
                 extraInputUris = req.extraInputUris,
                 videoResolution = req.videoResolution,
                 videoFps = req.videoFps,
-                outputBaseName = req.outputBaseName
+                outputBaseName = req.outputBaseName,
+                trim = req.trim
             )
         }
         _queueState.update { currentList -> currentList + newJobs }

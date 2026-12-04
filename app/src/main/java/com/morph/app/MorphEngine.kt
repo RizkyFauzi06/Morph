@@ -122,8 +122,11 @@ object MorphEngine {
      * or under that preset's bitrate, since re-encoding would grow the file and still lose quality.
      * Exactly one audio stream: FFmpeg's default pick and the x264 mux's 1:a:0 must be the same one.
      */
-    internal fun shouldCopyAudio(targetExt: String, preset: Int, audioCodecs: List<String>, sourceAudioBps: Long?): Boolean {
+    internal fun shouldCopyAudio(targetExt: String, preset: Int, audioCodecs: List<String>, sourceAudioBps: Long?, trimmed: Boolean = false): Boolean {
         if (preset == 3) return false // Instant copies every stream on its own
+        // PBI 6.3: a copied track from a seeked input pushed the video late by the cut in MKV (FFmpeg 8,
+        // Redmi 15: video started at 2.0 s, audio at 0). Re-encoding a cut track is cheap and always lines up.
+        if (trimmed) return false
         val codec = audioCodecs.singleOrNull() ?: return false
         if (!ConversionCapabilityManager.canKeepAudioCodec(targetExt, codec)) return false
         if (preset == 0) return true
@@ -151,11 +154,11 @@ object MorphEngine {
     private const val MAX_PDF_RENDER_EDGE_PX = 2480f
 
     /** Which converter handles a conversion. Pure, so the whole offered matrix is unit-tested. */
-    internal enum class Route { PDF_TO_IMAGES, PDF_COMPRESS, IMAGES_TO_PDF, SVG_TO_IMAGE, EPUB_TO_TXT, TXT_TO_EPUB, IMAGE, MEDIA }
+    internal enum class Route { PDF_TO_IMAGES, PDF_COMPRESS, IMAGES_TO_PDF, SVG_TO_IMAGE, DDS_TO_PNG, EPUB_TO_TXT, TXT_TO_EPUB, IMAGE, MEDIA }
 
-    /** Images Android decodes (decodeBitmap). SVG has its own route; TIFF has no Android decoder. */
+    /** Images Android decodes (decodeBitmap). SVG and DDS have their own routes; TIFF has no Android decoder. */
     internal fun isDecodableImage(ext: String): Boolean =
-        FileCategoryManager.getCategory(ext) == FileCategory.IMAGE && ext !in setOf("svg", "tiff", "tif")
+        FileCategoryManager.getCategory(ext) == FileCategory.IMAGE && ext !in setOf("svg", "dds", "tiff", "tif")
 
     internal fun routeFor(inputExt: String, targetExt: String): Route = when {
         inputExt == "pdf" && targetExt in listOf("jpg", "jpeg", "png", "webp") -> Route.PDF_TO_IMAGES
@@ -163,6 +166,7 @@ object MorphEngine {
         // GIF, ICO and HEIC/HEIF used to fall through to FFmpeg, whose audio recipe ("-vn") always failed
         targetExt == "pdf" && isDecodableImage(inputExt) -> Route.IMAGES_TO_PDF
         inputExt == "svg" && targetExt in listOf("png", "jpg", "jpeg", "webp") -> Route.SVG_TO_IMAGE
+        inputExt == "dds" && targetExt == "png" -> Route.DDS_TO_PNG
         inputExt == "epub" && targetExt == "txt" -> Route.EPUB_TO_TXT
         inputExt == "txt" && targetExt == "epub" -> Route.TXT_TO_EPUB
         isDecodableImage(inputExt) && targetExt in listOf("png", "jpg", "jpeg", "webp", "bmp") -> Route.IMAGE
@@ -190,6 +194,7 @@ object MorphEngine {
         videoResolution: Int = 0, // PBI 5.2: target short side (1080/720/480), 0 = original
         videoFps: Int = 0, // PBI 5.2: 60/30/24, 0 = original
         outputBaseName: String? = null, // PBI 6.1: name the user typed, without extension
+        trim: TrimRange? = null, // PBI 6.3: part of a video to keep, null = whole clip
         onResultDetail: (String) -> Unit = {} // HFX-5: e.g. PDF size comparison (kept last: callers pass it as a trailing lambda)
     ): String = withContext(Dispatchers.IO) {
         // Routing reads the real input name; everything below names its output after outputName
@@ -225,6 +230,12 @@ object MorphEngine {
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
                 }
+                Route.DDS_TO_PNG -> {
+                    convertDdsToPng(context, inputUri, outputName, onProgress,
+                        { path -> resultDeferred.complete(path) },
+                        { err -> resultDeferred.completeExceptionally(IOException(err)) }
+                    )
+                }
                 Route.EPUB_TO_TXT -> {
                     convertEpubToTxt(context, inputUri, outputName, onProgress,
                         { path -> resultDeferred.complete(path) },
@@ -244,7 +255,7 @@ object MorphEngine {
                     )
                 }
                 Route.MEDIA -> {
-                    convertMediaWithFFmpeg(context, inputUri, inputExt, targetExt, outputName, qualityPreset, videoResolution, videoFps, onProgress, onResultDetail,
+                    convertMediaWithFFmpeg(context, inputUri, inputExt, targetExt, outputName, qualityPreset, videoResolution, videoFps, trim, onProgress, onResultDetail,
                         { path -> resultDeferred.complete(path) },
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
@@ -272,6 +283,7 @@ object MorphEngine {
         qualityPreset: Int,
         videoResolution: Int,
         videoFps: Int,
+        trim: TrimRange?,
         onProgress: (String, Int) -> Unit,
         onResultDetail: (String) -> Unit,
         onSuccess: (String) -> Unit,
@@ -326,10 +338,14 @@ object MorphEngine {
             }
 
             val totalDurationStr = mediaInfo?.duration
-            val totalDurationMs = (totalDurationStr?.toDoubleOrNull()?.times(1000))?.toLong() ?: 0L
+            val sourceDurationMs = (totalDurationStr?.toDoubleOrNull()?.times(1000))?.toLong() ?: 0L
+            // PBI 6.3: clamped to the probed length (null again if it covers the whole clip).
+            // Progress and the bitrate guard measure the output, so they use the kept length.
+            val keptTrim = trim?.let { if (sourceDurationMs > 0) TrimRange.of(it.startMs, it.endMs, sourceDurationMs) else it }
+            val totalDurationMs = keptTrim?.durationMs ?: sourceDurationMs
 
-            val originalBitrateBps = if (totalDurationMs > 0 && inputSize > 0) {
-                ((inputSize * 8.0) / (totalDurationMs / 1000.0)).toLong()
+            val originalBitrateBps = if (sourceDurationMs > 0 && inputSize > 0) {
+                ((inputSize * 8.0) / (sourceDurationMs / 1000.0)).toLong()
             } else {
                 4000000L
             }
@@ -349,7 +365,8 @@ object MorphEngine {
             val isLosslessSupported = ConversionCapabilityManager.isLosslessCompatible(inputExt, targetExt)
             // Crucial: If video has rotation metadata and target is MKV or WebM, stream copy causes unrotated orientation on Android
             // PBI 5.2: a resolution/FPS change needs re-encoding, so Instant (-c copy) is off
-            val wantsVideoChange = videoResolution > 0 || videoFps > 0
+            // PBI 6.3: a copy can only cut on keyframes (seconds off), so a trim re-encodes too
+            val wantsVideoChange = videoResolution > 0 || videoFps > 0 || keptTrim != null
             val rotationBlocksCopy = ConversionCapabilityManager.rotationBlocksStreamCopy(videoRotation, targetExt)
             val codecsFit = qualityPreset != 3 || isStreamCopyCodecSafe(mediaInfo, targetExt)
             val isLosslessCapable = !wantsVideoChange && isLosslessSupported && !rotationBlocksCopy &&
@@ -362,6 +379,7 @@ object MorphEngine {
                 Log.i(TAG, "Instant not used for $inputExt -> $targetExt: rotation=$videoRotation " +
                     "codecsFit=$codecsFit videoChange=$wantsVideoChange extOk=$isLosslessSupported")
                 instantNote = when {
+                    keptTrim != null -> strings.instantSkippedTrim
                     rotationBlocksCopy -> strings.instantSkippedRotation(targetExt.uppercase())
                     !codecsFit -> strings.instantSkippedCodec(targetExt.uppercase())
                     else -> strings.instantSkippedGeneric
@@ -389,7 +407,7 @@ object MorphEngine {
             // Tries each encoder (hardware first) on the current input. Hardware failures are instant.
             suspend fun encodeWithFallback(preset: Int): Pair<ReturnCode?, String> {
                 val targetVideoBps = videoBitrateForPreset(preset, videoBitrateBps)
-                val copyAudio = keepAudio && shouldCopyAudio(targetExt, preset, audioStreams.map { it.codec ?: "" }, sourceAudioBps)
+                val copyAudio = keepAudio && shouldCopyAudio(targetExt, preset, audioStreams.map { it.codec ?: "" }, sourceAudioBps, trimmed = keptTrim != null)
                 lastRunCopiedAudio = copyAudio
                 // A kept track brings its own bitrate into the size the bitrate guard expects
                 val audioBps = sourceAudioBps.takeIf { copyAudio } ?: (audioKbpsFor(targetExt, preset) * 1000L)
@@ -418,11 +436,11 @@ object MorphEngine {
                     result = if (encoder == X264_NATIVE) {
                         runNativeX264(
                             context, ::inputArg, tempOutput, targetExt, preset, targetVideoBps, sourceVideo,
-                            videoRotation, videoResolution, videoFps, hasAudio, copyAudio, totalDurationMs, onProgress
+                            videoRotation, videoResolution, videoFps, hasAudio, copyAudio, keptTrim, totalDurationMs, onProgress
                         )
                     } else {
                         runFFmpeg(
-                            buildFFmpegCommand(inputArg(), tempOutput, inputExt, targetExt, preset, videoBitrateBps, videoRotation, videoResolution, videoFps, encoder, copyAudio),
+                            buildFFmpegCommand(inputArg(), tempOutput, inputExt, targetExt, preset, videoBitrateBps, videoRotation, videoResolution, videoFps, encoder, copyAudio, keptTrim),
                             targetExt, totalDurationMs, onProgress,
                             // Decide after 5 s of video instead of wasting a whole hardware encode
                             abortWhen = if (watchBitrate) { bytes, timeMs ->
@@ -591,11 +609,15 @@ object MorphEngine {
         videoResolution: Int,
         videoFps: Int,
         videoEncoder: String,
-        copyAudio: Boolean = false
+        copyAudio: Boolean = false,
+        trim: TrimRange? = null
     ): String {
         val qualityArgs = buildFFmpegQualityArgs(inputExt, targetExt, preset, videoBitrateBps, videoRotation, videoResolution, videoFps, videoEncoder, copyAudio)
-        return "-y -i \"$inputArg\" $qualityArgs \"${tempOutput.absolutePath}\""
+        return "-y ${trimArgs(trim)}-i \"$inputArg\" $qualityArgs \"${tempOutput.absolutePath}\""
     }
+
+    /** "-ss … -to … " before an input, or nothing. */
+    private fun trimArgs(trim: TrimRange?): String = trim?.let { "${it.ffmpegInputArgs()} " } ?: ""
 
     /**
      * Software H.264 through native x264 (NEON): FFmpeg decodes + scales the source into a named
@@ -615,6 +637,7 @@ object MorphEngine {
         videoFps: Int,
         hasAudio: Boolean,
         copyAudio: Boolean,
+        trim: TrimRange?,
         totalDurationMs: Long,
         onProgress: (String, Int) -> Unit
     ): Pair<ReturnCode?, String> {
@@ -644,7 +667,7 @@ object MorphEngine {
                 coroutineScope {
                     val encoded = async(Dispatchers.IO) { MorphNative.nativeX264Encode(handle) }
                     val decode = runFFmpeg(
-                        "-y -i \"${inputArg()}\" -map 0:$streamIndex -an -sn -dn " +
+                        "-y ${trimArgs(trim)}-i \"${inputArg()}\" -map 0:$streamIndex -an -sn -dn " +
                             "-vf \"scale=$outW:$outH:out_color_matrix=bt709:out_range=tv,format=yuv420p\" " +
                             "-fps_mode cfr -r $fpsNum/$fpsDen -f rawvideo -pix_fmt yuv420p \"$pipe\"",
                         targetExt, totalDurationMs, onProgress
@@ -664,7 +687,8 @@ object MorphEngine {
             if (frames <= 0) return ReturnCode(1) to "x264 encode failed ($frames)\n${decode.second}"
 
             // Constant-rate video from the pipe + original audio; x264 already wrote BT.709 VUI
-            val audioIn = if (hasAudio) "-i \"${inputArg()}\" " else ""
+            // The same cut on the audio input keeps it in sync with the trimmed video
+            val audioIn = if (hasAudio) "${trimArgs(trim)}-i \"${inputArg()}\" " else ""
             val audioCodec = if (copyAudio) "-c:a copy" else "-c:a aac -b:a ${audioKbpsFor(targetExt, preset)}k"
             val audioOut = if (hasAudio) "-map 1:a:0 $audioCodec " else ""
             val container = when (targetExt) {
@@ -1283,6 +1307,69 @@ object MorphEngine {
             }
         } catch (e: Exception) {
             OutputManager.cleanTempFiles(tempSvgOut)
+            throw e
+        }
+    }
+
+    // --- DDS TEXTURE TO PNG (PBI 6.3) ---
+    /** Android has no DDS decoder; FFmpeg's decodes the full-size texture (top mip level) into one PNG. */
+    private suspend fun convertDdsToPng(
+        context: Context,
+        inputUri: Uri,
+        originalFileName: String,
+        onProgress: (String, Int) -> Unit,
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val strings = AppStrings.get()
+        val tempInput = OutputManager.createTempFile(context, "in_dds", "dds")
+        val tempOutput = OutputManager.createTempFile(context, "out_dds", "png")
+        try {
+            updateProgress("png", strings.engineReadingTexture, 10, onProgress)
+            // A cache copy named .dds, so FFmpeg picks its DDS reader whatever name the provider gives
+            context.contentResolver.openInputStream(inputUri)?.use { input ->
+                FileOutputStream(tempInput).use { output -> input.copyTo(output) }
+            } ?: throw IOException(strings.engineErrReadInput)
+            if (tempInput.length() <= 0) throw IOException(strings.engineErrInputEmpty)
+
+            updateProgress("png", strings.engineReadingTexture, 40, onProgress)
+            val (returnCode, logs) = runFFmpeg(
+                "-y -i \"${tempInput.absolutePath}\" -frames:v 1 \"${tempOutput.absolutePath}\"",
+                "png", 0L, onProgress
+            )
+            val failure = when {
+                ReturnCode.isCancel(returnCode) -> strings.engineCancelled
+                !ReturnCode.isSuccess(returnCode) -> {
+                    // e.g. BC6H/BC7 or cube maps, which FFmpeg's DDS decoder doesn't read
+                    Log.w(TAG, "DDS decode failed (${returnCode?.value}): ${logs.takeLast(300).trim()}")
+                    strings.engineErrDdsUnsupported
+                }
+                else -> (ConversionValidator.validateFile(tempOutput, "png") as? ConversionValidator.ValidationResult.Invalid)
+                    ?.let { strings.engineErrInvalidOutput(it.reason) }
+            }
+            val finalPath = if (failure == null) OutputManager.finalizeOutput(context, tempOutput, originalFileName, "png") else null
+            OutputManager.cleanTempFiles(tempInput, tempOutput)
+
+            withContext(Dispatchers.Main) {
+                when {
+                    finalPath != null -> {
+                        currentStatus.value = ConvertState.Success
+                        onProgress(strings.engineFinished100, 100)
+                        onSuccess(finalPath)
+                    }
+                    ReturnCode.isCancel(returnCode) -> {
+                        currentStatus.value = ConvertState.Idle
+                        onError(strings.engineCancelled)
+                    }
+                    else -> {
+                        val errMsg = failure ?: strings.engineErrSaveOutput
+                        currentStatus.value = ConvertState.Error(errMsg, inputUri, "png")
+                        onError(errMsg)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            OutputManager.cleanTempFiles(tempInput, tempOutput)
             throw e
         }
     }
