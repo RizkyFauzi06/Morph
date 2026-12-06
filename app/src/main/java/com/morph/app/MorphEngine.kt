@@ -154,7 +154,7 @@ object MorphEngine {
     private const val MAX_PDF_RENDER_EDGE_PX = 2480f
 
     /** Which converter handles a conversion. Pure, so the whole offered matrix is unit-tested. */
-    internal enum class Route { PDF_TO_IMAGES, PDF_COMPRESS, IMAGES_TO_PDF, SVG_TO_IMAGE, DDS_TO_PNG, EPUB_TO_TXT, TXT_TO_EPUB, IMAGE, MEDIA }
+    internal enum class Route { PDF_TO_IMAGES, PDF_COMPRESS, IMAGES_TO_PDF, SVG_TO_IMAGE, DDS_TO_PNG, EPUB_TO_TXT, TXT_TO_EPUB, DOCUMENT, IMAGE, MEDIA }
 
     /** Images Android decodes (decodeBitmap). SVG and DDS have their own routes; TIFF has no Android decoder. */
     internal fun isDecodableImage(ext: String): Boolean =
@@ -169,6 +169,7 @@ object MorphEngine {
         inputExt == "dds" && targetExt == "png" -> Route.DDS_TO_PNG
         inputExt == "epub" && targetExt == "txt" -> Route.EPUB_TO_TXT
         inputExt == "txt" && targetExt == "epub" -> Route.TXT_TO_EPUB
+        inputExt in setOf("docx", "md", "markdown") && targetExt in setOf("epub", "txt") -> Route.DOCUMENT
         isDecodableImage(inputExt) && targetExt in listOf("png", "jpg", "jpeg", "webp", "bmp") -> Route.IMAGE
         else -> Route.MEDIA // video and audio through FFmpeg
     }
@@ -244,6 +245,12 @@ object MorphEngine {
                 }
                 Route.TXT_TO_EPUB -> {
                     convertTxtToEpub(context, inputUri, outputName, onProgress,
+                        { path -> resultDeferred.complete(path) },
+                        { err -> resultDeferred.completeExceptionally(IOException(err)) }
+                    )
+                }
+                Route.DOCUMENT -> {
+                    convertDocument(context, inputUri, inputExt, targetExt, outputName, onProgress,
                         { path -> resultDeferred.complete(path) },
                         { err -> resultDeferred.completeExceptionally(IOException(err)) }
                     )
@@ -1431,6 +1438,84 @@ object MorphEngine {
         } catch (e: Exception) {
             OutputManager.cleanTempFiles(tempEpub)
             throw e
+        }
+    }
+
+    // --- DOCX / Markdown -> EPUB or TXT (PBI 6.4) ---
+    private suspend fun convertDocument(
+        context: Context,
+        inputUri: Uri,
+        inputExt: String,
+        targetExt: String,
+        originalFileName: String,
+        onProgress: (String, Int) -> Unit,
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val strings = AppStrings.get()
+        val job = currentCoroutineContext()[Job]
+        // DOCX is a ZIP: ZipFile needs a real file to seek in
+        val tempInput = if (inputExt == "docx") OutputManager.createTempFile(context, "in_docx", "docx") else null
+        val tempOutput = OutputManager.createTempFile(context, "out_doc", targetExt)
+
+        try {
+            updateProgress(targetExt, strings.engineReadingDocument, 10, onProgress)
+            val docx = tempInput?.let { file ->
+                context.contentResolver.openInputStream(inputUri)?.use { input ->
+                    FileOutputStream(file).use { output -> input.copyTo(output) }
+                } ?: throw IOException(strings.engineErrReadInput)
+                DocxReader(file)
+            }
+            // The reader stays open until the EPUB is written: pictures are copied straight from the DOCX
+            docx.use {
+                val book = if (docx != null) {
+                    docx.read { job?.ensureActive() }
+                } else {
+                    // shortcut: whole Markdown file in memory, like TXT -> EPUB; fine for notes and books
+                    val bytes = context.contentResolver.openInputStream(inputUri)?.use { it.readBytes() }
+                        ?: throw IOException(strings.engineErrReadInput)
+                    MarkdownReader.read(EpubBuilder.decodeText(bytes))
+                }
+                if (book.blocks.isEmpty()) throw IOException(strings.engineErrInputEmpty)
+                job?.ensureActive()
+
+                if (targetExt == "txt") {
+                    updateProgress("txt", strings.engineSavingEpubTxt, 80, onProgress)
+                    val text = DocRenderer.plainText(book, strings.epubNotesTitle)
+                    // A document of pictures only has no text: say so rather than save an empty file
+                    if (text.isBlank()) throw IOException(strings.engineErrInputEmpty)
+                    tempOutput.writeText(text, Charsets.UTF_8)
+                } else {
+                    updateProgress("epub", strings.engineBuildingEpub, 30, onProgress)
+                    val chapters = DocRenderer.epubChapters(book, { strings.epubChunkTitle(it) }, strings.epubNotesTitle)
+                    EpubBuilder.build(
+                        chapters = chapters,
+                        title = originalFileName.substringBeforeLast('.', originalFileName),
+                        language = AppStrings.currentLanguage, // best guess for dc:language, as for TXT
+                        output = tempOutput,
+                        onProgress = { done, total ->
+                            updateProgress("epub", strings.engineWritingChapter(done, total), 30 + (done * 65 / total), onProgress)
+                        },
+                        checkCancelled = { job?.ensureActive() },
+                        resources = book.resources,
+                        stylesheet = DocRenderer.STYLESHEET
+                    )
+                }
+            }
+
+            val finalPath = OutputManager.finalizeOutput(context, tempOutput, originalFileName, targetExt)
+            withContext(Dispatchers.Main) {
+                if (finalPath != null) {
+                    currentStatus.value = ConvertState.Success
+                    onProgress(strings.engineFinished100, 100)
+                    onSuccess(finalPath)
+                } else {
+                    currentStatus.value = ConvertState.Error(strings.engineErrSaveOutput, inputUri, targetExt)
+                    onError(strings.engineErrSaveOutput)
+                }
+            }
+        } finally {
+            OutputManager.cleanTempFiles(tempInput, tempOutput)
         }
     }
 

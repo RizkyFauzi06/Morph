@@ -49,6 +49,9 @@ interface Strings {
     val engineBuildingEpub: String
     fun engineWritingChapter(done: Int, total: Int): String
     fun epubChunkTitle(index: Int): String
+    val engineReadingDocument: String
+    val engineErrDocxInvalid: String
+    val epubNotesTitle: String
     val webUrlNotSupportedToast: String
     val noFilesFromShareToast: String
     val fileNotFoundToast: String
@@ -393,6 +396,9 @@ object IndonesianStrings : Strings {
     override val engineBuildingEpub = "Menyusun bab EPUB..."
     override fun engineWritingChapter(done: Int, total: Int) = "Menulis bab $done dari $total..."
     override fun epubChunkTitle(index: Int) = "Bagian $index"
+    override val engineReadingDocument = "Membaca dokumen..."
+    override val engineErrDocxInvalid = "File DOCX ini rusak, dikunci kata sandi, atau bukan dokumen Word."
+    override val epubNotesTitle = "Catatan"
     override val webUrlNotSupportedToast = "Morph adalah converter file offline. Format URL atau teks web tidak didukung."
     override val noFilesFromShareToast = "Tidak ada file yang dapat diproses dari Share."
     override val fileNotFoundToast = "File tidak ditemukan"
@@ -469,8 +475,8 @@ object IndonesianStrings : Strings {
     override val toolAudioConvertDesc = "Ubah format audio, termasuk output lossless FLAC/WAV dan mode Instan untuk stream yang kompatibel."
     override val toolSvgTitle = "SVG Conversion"
     override val toolSvgDesc = "Ubah grafik vektor SVG menjadi gambar raster yang dapat dibuka di galeri atau dibagikan."
-    override val toolEpubTitle = "EPUB ⇄ TXT"
-    override val toolEpubDesc = "Ekstrak isi buku EPUB menjadi teks, atau ubah file TXT menjadi EPUB lengkap dengan bab dan daftar isi."
+    override val toolEpubTitle = "E-book & dokumen"
+    override val toolEpubDesc = "Ubah DOCX, Markdown, atau TXT menjadi EPUB lengkap dengan bab dan daftar isi, atau ambil teksnya saja. Buku EPUB juga bisa diekstrak menjadi teks."
     override val toolImageTitle = "Image Conversion"
     override val toolImageDesc = "Ubah format gambar dengan penanganan transparansi dan pilihan output yang beragam."
     override val toolsOtherWaysTitle = "Cara Lain Menggunakan Morph"
@@ -727,6 +733,9 @@ object EnglishStrings : Strings {
     override val engineBuildingEpub = "Building EPUB chapters..."
     override fun engineWritingChapter(done: Int, total: Int) = "Writing chapter $done of $total..."
     override fun epubChunkTitle(index: Int) = "Part $index"
+    override val engineReadingDocument = "Reading document..."
+    override val engineErrDocxInvalid = "This DOCX file is damaged, password-protected, or not a Word document."
+    override val epubNotesTitle = "Notes"
     override val webUrlNotSupportedToast = "Morph is an offline file converter. Web URLs or plain text are not supported."
     override val noFilesFromShareToast = "No files found to process from Share."
     override val fileNotFoundToast = "File not found"
@@ -803,8 +812,8 @@ object EnglishStrings : Strings {
     override val toolAudioConvertDesc = "Convert between audio formats, including lossless FLAC/WAV output and Instant mode for compatible streams."
     override val toolSvgTitle = "SVG Conversion"
     override val toolSvgDesc = "Convert SVG vector graphics into raster images for gallery viewing and sharing."
-    override val toolEpubTitle = "EPUB ⇄ TXT"
-    override val toolEpubDesc = "Extract EPUB books into plain text, or turn TXT files into EPUB books with chapters and a table of contents."
+    override val toolEpubTitle = "E-books & documents"
+    override val toolEpubDesc = "Turn DOCX, Markdown or TXT into an EPUB with chapters and a table of contents, or keep just the text. EPUB books can be extracted to text too."
     override val toolImageTitle = "Image Conversion"
     override val toolImageDesc = "Convert image formats with transparency handling and multiple output options."
     override val toolsOtherWaysTitle = "More Ways to Use Morph"

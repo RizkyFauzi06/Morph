@@ -60,7 +60,7 @@ import kotlin.random.Random
  * each output and deletes it again. Results: logcat tag "MorphStress" and
  * Android/data/com.morph.app/files/stress_report.txt.
  *
- *   adb shell am start -n com.morph.app/.StressRunActivity [--es only video|audio|image|doc|special|trim]
+ *   adb shell am start -n com.morph.app/.StressRunActivity [--es only video|audio|image|doc|office|special|trim]
  */
 class StressRunActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -115,6 +115,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         if (wants("audio")) audioCases()
         if (wants("image")) imageCases()
         if (wants("doc")) documentCases()
+        if (wants("office")) officeCases()
         if (wants("special")) specialCases()
         if (wants("trim")) trimCases()
         if (only == "diag") diagCases()
@@ -331,6 +332,106 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             writeEpub(it, """<?xml version="1.0"?><!DOCTYPE package [<!ENTITY x SYSTEM "file:///proc/self/status">]>""", "&x;")
         }
         runCase(Case(xxe, "txt", check = { out -> if (out.readText().contains("TracerPid")) "XXE: /proc/self/status leaked into the TXT" else null }))
+    }
+
+    /** PBI 6.4: DOCX and Markdown to EPUB/TXT, on Android's own SAX parser (Expat), not the JVM one the unit tests use. */
+    private suspend fun officeCases() {
+        log("--- office")
+        fun para(text: String, style: String? = null) =
+            "<w:p>${style?.let { "<w:pPr><w:pStyle w:val=\"$it\"/></w:pPr>" } ?: ""}<w:r><w:t xml:space=\"preserve\">$text</w:t></w:r></w:p>"
+        fun picture(n: Int, alt: String = "Gambar $n") = "<w:p><w:r><w:drawing><wp:inline><wp:docPr id=\"$n\" name=\"p$n\" descr=\"$alt\"/><a:graphic><a:graphicData>" +
+            "<pic:pic><pic:blipFill><a:blip r:embed=\"rIdImg$n\"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+        val textBox = "<w:p><w:r><w:t>Jangkar kotak</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires=\"wps\"><w:drawing><wp:anchor><a:graphic><a:graphicData>" +
+            "<wps:wsp><wps:txbx><w:txbxContent>${para("Isi kotak teks")}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice>" +
+            "<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>${para("Isi kotak teks")}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"
+        val small = para("Daftar isi\t1", "TOC1") + para("Bab Satu", "Heading1") +
+            "<w:p><w:r><w:t>Teks dengan catatan</w:t></w:r><w:r><w:footnoteReference w:id=\"1\"/></w:r>" +
+            "<w:hyperlink r:id=\"rIdLink\"><w:r><w:t xml:space=\"preserve\"> tautan</w:t></w:r></w:hyperlink></w:p>" +
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>Butir daftar</w:t></w:r></w:p>" +
+            "<w:tbl><w:tr><w:tc>${para("Sel A")}</w:tc><w:tc>${para("Sel B")}</w:tc></w:tr></w:tbl>" +
+            picture(1) + textBox + para("Bab Dua", "Heading1") + para("Penutup.")
+        val docx = File(root, "o_dokumen.docx").also { writeDocx(it, small, listOf(png(64, 48, noise = false))) }
+        runCase(Case(docx, "epub", check = { out ->
+            epubProblem(out, listOf("Bab Satu", "Butir daftar", "Sel A", "Isi kotak teks", "Penutup.", "Sumber catatan"))
+                ?: java.util.zip.ZipFile(out).use { if (it.getEntry("OEBPS/images/img1.png") == null) "picture missing" else null }
+        }))
+        runCase(Case(docx, "txt", check = { out ->
+            val t = out.readText()
+            when {
+                "Daftar isi" in t -> "Word's table of contents leaked"
+                t.split("Isi kotak teks").size != 2 -> "text box read ${t.split("Isi kotak teks").size - 1} times"
+                "tautan (https://example.com)" !in t -> "link lost"
+                "[1] Sumber catatan." !in t -> "footnote lost"
+                "[Gambar 1]" !in t -> "picture alt text lost"
+                else -> null
+            }
+        }))
+
+        // A long document: 200 chapters, 6,000 paragraphs and 20 noisy pictures (~6 MB)
+        val pictures = (1..20).map { png(400, 300, noise = true, seed = it) }
+        val bigBody = StringBuilder()
+        for (c in 1..200) {
+            bigBody.append(para("Bab $c", "Heading1"))
+            for (p in 1..30) bigBody.append(para("Paragraf $c.$p " + "kata ".repeat(30)))
+            if (c % 10 == 0) bigBody.append(picture(c / 10))
+        }
+        val big = File(root, "o_besar.docx").also { writeDocx(it, bigBody.toString(), pictures) }
+        runCase(Case(big, "epub", check = { out ->
+            epubProblem(out, listOf("Paragraf 200.30"))
+                ?: java.util.zip.ZipFile(out).use { z -> if (z.getEntry("OEBPS/images/img20.png") == null) "picture 20 missing" else null }
+        }))
+        runCase(Case(big, "txt", check = { out -> if (out.readText().contains("Paragraf 200.30")) null else "last paragraph missing" }))
+        // Cancel mid-way, then the next conversion still works
+        val before = outputKeys()
+        val (r, stopMs) = coroutineScope {
+            val job = async { runCatching { MorphEngine.executeConversion(ctx, uriOf(big), "epub", big.name, 0, { _, _ -> }) } }
+            delay(150)
+            val t0 = SystemClock.elapsedRealtime()
+            MorphEngine.cancelCurrentConversion()
+            job.await() to SystemClock.elapsedRealtime() - t0
+        }
+        outputs().filter { it.uri.toString() !in before }.forEach { OutputManager.deleteOutputFile(ctx, it) }
+        record("cancel o_besar.docx -> epub after 150 ms", when {
+            r.isSuccess -> "finished instead of cancelling"
+            stopMs > 3_000 -> "took $stopMs ms to stop"
+            else -> null
+        }, stopMs, 0)
+        runCase(Case(docx, "epub"))
+
+        // Pictures only, no alt text: an EPUB of pictures is fine, a TXT would be empty
+        val picturesOnly = File(root, "o_gambar.docx").also { writeDocx(it, picture(1, alt = ""), listOf(png(64, 48, noise = false))) }
+        runCase(Case(picturesOnly, "epub"))
+        runCase(Case(picturesOnly, "txt", expectFail = true))
+        runCase(Case(File(root, "o_acak.docx").apply { writeBytes(Random(2).nextBytes(4096)) }, "epub", expectFail = true))
+        // A DOCTYPE is refused: no local file read (XXE), no entity expansion ("billion laughs")
+        val xxe = File(root, "o_xxe.docx").also {
+            writeDocx(it, para("&x;"), prolog = """<?xml version="1.0"?><!DOCTYPE w:document [<!ENTITY x SYSTEM "file:///proc/self/status">]>""")
+        }
+        runCase(Case(xxe, "txt", expectFail = true))
+        val ents = (1..5).joinToString("") { i -> "<!ENTITY e$i \"" + "&e${i - 1};".repeat(10) + "\">" }
+        val bomb = File(root, "o_bom.docx").also {
+            writeDocx(it, para("&e5;"), prolog = """<?xml version="1.0"?><!DOCTYPE w:document [<!ENTITY e0 "ha">$ents]>""")
+        }
+        runCase(Case(bomb, "txt", expectFail = true))
+
+        val md = File(root, "o_catatan.md").apply {
+            writeText(
+                "---\ntitle: x\n---\n# Judul\n\nTeks **tebal** dan [tautan](https://example.com).\n\n## Bab 1\n\n- satu\n  - dua\n\n" +
+                    "| A | B |\n|---|---|\n| 1 | 2 |\n\n```\nkode <b>\n```\n\nCatatan[^1].\n\n## Bab 2\n\nAkhir.\n\n[^1]: Isi catatan.\n"
+            )
+        }
+        runCase(Case(md, "epub", check = { out -> epubProblem(out, listOf("Judul", "tebal", "dua", "kode <b>", "Isi catatan", "Akhir.")) }))
+        runCase(Case(md, "txt", check = { out ->
+            val t = out.readText()
+            if ("title: x" in t || "tautan (https://example.com)" !in t || "  • dua" !in t) "markdown not rendered:\n${t.take(300)}" else null
+        }))
+        val bigMd = File(root, "o_besar.md").apply {
+            writeText((1..300).joinToString("\n\n") { c ->
+                "## Bab $c\n\n" + (1..40).joinToString("\n\n") { p -> "Paragraf $c.$p dengan *miring*, `kode` dan [tautan](https://example.com/$p). " + "kata ".repeat(20) }
+            })
+        }
+        runCase(Case(bigMd, "epub", check = { out -> epubProblem(out, listOf("Paragraf 300.40")) }))
+        runCase(Case(File(root, "o_kosong.md").apply { writeText("<!-- hanya komentar -->\n\n   \n") }, "epub", expectFail = true))
     }
 
     private suspend fun specialCases() {
@@ -771,6 +872,68 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         file.outputStream().use { doc.writeTo(it) }
         doc.close()
         scan?.recycle()
+    }
+
+    private fun png(w: Int, h: Int, noise: Boolean, seed: Int = 0): ByteArray {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        if (noise) {
+            val r = Random(seed)
+            bmp.setPixels(IntArray(w * h) { r.nextInt() or 0xFF000000.toInt() }, 0, w, 0, 0, w, h)
+        } else {
+            bmp.eraseColor(Color.rgb(200, 60, 30))
+        }
+        return java.io.ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray().also { bmp.recycle() }
+    }
+
+    /** Every chapter parses as XML on Android's own parser, and the text holds [markers]. */
+    private fun epubProblem(out: File, markers: List<String>): String? {
+        java.util.zip.ZipFile(out).use { zip ->
+            for (e in zip.entries()) {
+                if (!e.name.endsWith(".xhtml")) continue
+                try {
+                    zip.getInputStream(e).use { s ->
+                        val p = android.util.Xml.newPullParser().apply { setInput(s, "UTF-8") }
+                        while (p.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) Unit
+                    }
+                } catch (x: Exception) {
+                    return "${e.name} is not well-formed: ${x.message}"
+                }
+            }
+        }
+        val text = runCatching { EpubParser.parseEpubToText(out) }.getOrElse { return "unreadable EPUB: ${it.message}" }
+        return markers.firstOrNull { it !in text }?.let { "\"$it\" missing" }
+    }
+
+    private fun writeDocx(file: File, body: String, images: List<ByteArray> = emptyList(), prolog: String = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>") {
+        val w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        val rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        val pkg = "http://schemas.openxmlformats.org/package/2006/relationships"
+        val ns = "xmlns:w=\"$w\" xmlns:r=\"$rel\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"" +
+            " xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"" +
+            " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"" +
+            " xmlns:v=\"urn:schemas-microsoft-com:vml\""
+        ZipOutputStream(file.outputStream()).use { zip ->
+            fun putBytes(name: String, data: ByteArray) { zip.putNextEntry(ZipEntry(name)); zip.write(data); zip.closeEntry() }
+            fun putText(name: String, text: String) = putBytes(name, text.toByteArray())
+            putText("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>")
+            putText("_rels/.rels", "<Relationships xmlns=\"$pkg\"><Relationship Id=\"rId1\" Type=\"$rel/officeDocument\" Target=\"word/document.xml\"/></Relationships>")
+            putText("word/document.xml", "$prolog<w:document $ns><w:body>$body<w:sectPr/></w:body></w:document>")
+            putText("word/_rels/document.xml.rels", "<Relationships xmlns=\"$pkg\">" +
+                "<Relationship Id=\"rIdStyles\" Type=\"$rel/styles\" Target=\"styles.xml\"/>" +
+                "<Relationship Id=\"rIdNum\" Type=\"$rel/numbering\" Target=\"numbering.xml\"/>" +
+                "<Relationship Id=\"rIdFn\" Type=\"$rel/footnotes\" Target=\"footnotes.xml\"/>" +
+                "<Relationship Id=\"rIdLink\" Type=\"$rel/hyperlink\" Target=\"https://example.com\" TargetMode=\"External\"/>" +
+                images.indices.joinToString("") { "<Relationship Id=\"rIdImg${it + 1}\" Type=\"$rel/image\" Target=\"media/image${it + 1}.png\"/>" } +
+                "</Relationships>")
+            putText("word/styles.xml", "<w:styles xmlns:w=\"$w\">" +
+                "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/></w:style>" +
+                "<w:style w:type=\"paragraph\" w:styleId=\"TOC1\"><w:name w:val=\"toc 1\"/></w:style></w:styles>")
+            putText("word/numbering.xml", "<w:numbering xmlns:w=\"$w\"><w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/></w:lvl></w:abstractNum>" +
+                "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num></w:numbering>")
+            putText("word/footnotes.xml", "<w:footnotes xmlns:w=\"$w\"><w:footnote w:id=\"1\"><w:p><w:r><w:footnoteRef/></w:r>" +
+                "<w:r><w:t xml:space=\"preserve\"> Sumber catatan.</w:t></w:r></w:p></w:footnote></w:footnotes>")
+            images.forEachIndexed { i, png -> putBytes("word/media/image${i + 1}.png", png) }
+        }
     }
 
     private fun writeEpub(file: File, prolog: String, title: String) {

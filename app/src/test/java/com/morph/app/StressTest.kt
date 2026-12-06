@@ -26,7 +26,7 @@ class StressTest {
     private val images = listOf("png", "jpg", "jpeg", "webp", "bmp", "gif", "svg", "heic", "heif", "ico", "tiff", "tif", "dds")
     private val videos = listOf("mp4", "mkv", "mov", "webm", "avi", "flv", "wmv", "3gp", "m4v", "ts", "ogv")
     private val audios = listOf("mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "aiff", "alac", "amr")
-    private val others = listOf("pdf", "epub", "txt", "doc", "docx", "csv", "xlsx", "zip", "kt", "json", "", "unknownext")
+    private val others = listOf("pdf", "epub", "txt", "doc", "docx", "md", "markdown", "csv", "xlsx", "zip", "kt", "json", "", "unknownext")
     private val allSources = images + videos + audios + others
 
     @Test

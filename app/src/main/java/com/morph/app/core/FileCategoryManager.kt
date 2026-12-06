@@ -52,7 +52,7 @@ object FileCategoryManager {
     private val ebookExtensions = setOf("epub")
 
     private val documentExtensions = setOf(
-        "txt", "doc", "docx", "ppt", "pptx", "rtf", "odt", "odp"
+        "txt", "doc", "docx", "ppt", "pptx", "rtf", "odt", "odp", "md", "markdown"
     )
 
     private val spreadsheetExtensions = setOf(

@@ -159,10 +159,11 @@ object ConversionCapabilityManager {
                 targets.addAll(listOf("png", "jpg", "webp", "bmp", "pdf"))
             }
             category == FileCategory.DOCUMENT -> {
-                // Only TXT -> EPUB has an engine route; DOC/DOCX/ODT -> PDF/TXT were listed
-                // before but always fell through to FFmpeg and failed, so they are not offered.
-                if (originalExt == "txt") {
-                    targets.addAll(listOf("epub"))
+                // TXT -> EPUB and (PBI 6.4) DOCX / Markdown -> EPUB or TXT have engine routes. DOC/ODT
+                // -> PDF/TXT were listed before but always fell through to FFmpeg and failed: not offered.
+                when (originalExt) {
+                    "txt" -> targets.add("epub")
+                    "docx", "md", "markdown" -> targets.addAll(listOf("epub", "txt"))
                 }
             }
             // Unknown types (ZIP, XLSX, code...) have no engine route; offering MP4/PNG/MP3/PDF
