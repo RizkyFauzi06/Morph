@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -1187,6 +1188,23 @@ object MorphEngine {
                         currentCoroutineContext().ensureActive()
                         val percent = ((index.toFloat() / total) * 85).toInt() + 5
                         updateProgress("pdf", strings.engineBuildingPdfPage(index + 1, total), percent, onProgress)
+
+                        // High keeps the original JPEG bytes (no decode: flat RAM, no quality loss, 5,000 photos fit);
+                        // Medium/Low and non-JPEG inputs still decode and re-encode.
+                        val info = if (qualityPreset == 0) {
+                            (context.contentResolver.openInputStream(uri) ?: throw IOException(strings.engineErrReadInput))
+                                .use { readJpegInfo(it) }
+                        } else null
+                        if (info != null) {
+                            val orientation = runCatching {
+                                context.contentResolver.openInputStream(uri)?.use {
+                                    ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                                }
+                            }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+                            (context.contentResolver.openInputStream(uri) ?: throw IOException(strings.engineErrReadInput))
+                                .use { writer.addJpegPage(it, info, orientation) }
+                            continue
+                        }
 
                         val bitmap = opaqueOnWhite(decodeBitmap(context, uri))
                         val jpeg = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, it) }.toByteArray()

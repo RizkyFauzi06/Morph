@@ -10,6 +10,9 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.graphics.pdf.PdfDocument
+import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
+import android.os.ParcelFileDescriptor
 import android.net.Uri
 import android.os.Bundle
 import android.os.Debug
@@ -28,6 +31,8 @@ import com.morph.app.core.BmpWriter
 import com.morph.app.core.ConversionCapabilityManager
 import com.morph.app.core.EpubBuilder
 import com.morph.app.core.EpubParser
+import com.morph.app.core.JpegPdfWriter
+import com.morph.app.core.readJpegInfo
 import com.morph.app.core.MorphOutputFile
 import com.morph.app.core.OutputManager
 import com.morph.app.core.TrimRange
@@ -42,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.ZipEntry
@@ -60,7 +66,7 @@ import kotlin.random.Random
  * each output and deletes it again. Results: logcat tag "MorphStress" and
  * Android/data/com.morph.app/files/stress_report.txt.
  *
- *   adb shell am start -n com.morph.app/.StressRunActivity [--es only video|audio|image|doc|office|special|trim]
+ *   adb shell am start -n com.morph.app/.StressRunActivity [--es only video|audio|image|doc|office|special|trim|merge]
  */
 class StressRunActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -118,6 +124,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         if (wants("office")) officeCases()
         if (wants("special")) specialCases()
         if (wants("trim")) trimCases()
+        if (wants("merge")) mergeCases()
         if (only == "diag") diagCases()
         if (only == "vp9hw") vp9HardwareCases()
         if (only == "fps") fpsCases()
@@ -296,6 +303,94 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             }, ms, outBytes, "ratio ${"%.2f".format(ratio)}")
             created.forEach { OutputManager.deleteOutputFile(ctx, it) }
         }
+    }
+
+    // PBI 6.5: JPEGs are streamed into the PDF at High quality (orientation, mixed inputs, xref stream, RAM)
+    private suspend fun mergeCases() {
+        log("--- merge")
+        val dir = File(root, "merge").apply { mkdirs() }
+        val rotated = File(dir, "rot6.jpg")
+        val png = File(dir, "alpha.png")
+        if (!ffmpeg("-f lavfi -i testsrc2=size=640x360:rate=1:duration=1 -frames:v 1 \"${rotated.absolutePath}\"")) return
+        ExifInterface(rotated.absolutePath).apply {
+            setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+            saveAttributes()
+        }
+        png.outputStream().use { Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+
+        suspend fun merge(label: String, uris: List<Uri>, check: (PdfRenderer) -> String?) {
+            val before = outputKeys()
+            val t0 = SystemClock.elapsedRealtime()
+            val r = runCatching { MorphEngine.mergeImagesToPdf(ctx, uris, "merge.jpg", 0) { _, _ -> } }
+            val ms = SystemClock.elapsedRealtime() - t0
+            val created = outputs().filter { it.uri.toString() !in before }
+            val problem = when {
+                r.isFailure -> "FAILED: ${r.exceptionOrNull()?.message}"
+                created.isEmpty() -> "no output"
+                else -> runCatching { ctx.contentResolver.openFileDescriptor(created.first().uri, "r")!!.use { fd -> PdfRenderer(fd).use(check) } }
+                    .getOrElse { "unreadable PDF: ${it.message}" }
+            }
+            record(label, problem, ms, created.sumOf { it.size })
+            created.forEach { OutputManager.deleteOutputFile(ctx, it) }
+        }
+
+        merge("EXIF 6 JPEG -> portrait page", listOf(uriOf(rotated))) { pr ->
+            pr.openPage(0).use { if (it.height > it.width) null else "page ${it.width}x${it.height} is not portrait" }
+        }
+        merge("JPEG + PNG with alpha -> 2 pages", listOf(uriOf(rotated), uriOf(png))) { pr ->
+            if (pr.pageCount == 2) null else "pageCount ${pr.pageCount}"
+        }
+
+        // xref stream written directly (threshold 0) must still open
+        val small = File(dir, "small.pdf")
+        val t0 = SystemClock.elapsedRealtime()
+        val direct = runCatching {
+            small.outputStream().buffered().use { o ->
+                JpegPdfWriter(o, 0L).use { w ->
+                    repeat(3) {
+                        val info = rotated.inputStream().use { readJpegInfo(it) }!!
+                        rotated.inputStream().use { w.addJpegPage(it, info, 1) }
+                    }
+                }
+            }
+            ParcelFileDescriptor.open(small, ParcelFileDescriptor.MODE_READ_ONLY).use { fd -> PdfRenderer(fd).use { it.pageCount } }
+        }
+        record("xref stream, 3 pages", direct.exceptionOrNull()?.let { "FAILED: ${it.message}" }
+            ?: if (direct.getOrNull() == 3) null else "pageCount ${direct.getOrNull()}", SystemClock.elapsedRealtime() - t0, small.length())
+        small.delete()
+
+        // RAM: 100 photos of 4000x3000 must not grow PSS much (no full-resolution bitmap per page)
+        val album = File(dir, "album").apply { mkdirs() }
+        if (ffmpeg("-f lavfi -i testsrc2=size=4000x3000:rate=100:duration=1 -q:v 2 \"${album.absolutePath}/p_%03d.jpg\"")) {
+            val photos = album.listFiles().orEmpty().sortedBy { it.name }
+            // Preset 0 streams the JPEGs (threshold 100 MB); preset 1 is the old decode + re-encode path, for comparison only.
+            suspend fun ramRun(preset: Int, threshold: Boolean) {
+                val startPss = Debug.getPss()
+                val peak = AtomicLong(0)
+                val sampler = CoroutineScope(Dispatchers.Default).launch { while (true) { peak.set(maxOf(peak.get(), Debug.getPss())); delay(200) } }
+                val before = outputKeys()
+                val t1 = SystemClock.elapsedRealtime()
+                val r = runCatching { MorphEngine.mergeImagesToPdf(ctx, photos.map(::uriOf), "album.jpg", preset) { _, _ -> } }
+                val ms = SystemClock.elapsedRealtime() - t1
+                peak.set(maxOf(peak.get(), Debug.getPss()))
+                sampler.cancel()
+                val growthMb = (peak.get() - startPss) / 1024 // getPss is in KB
+                val created = outputs().filter { it.uri.toString() !in before }
+                val pages = created.firstOrNull()?.let { out ->
+                    runCatching { ctx.contentResolver.openFileDescriptor(out.uri, "r")!!.use { fd -> PdfRenderer(fd).use { it.pageCount } } }.getOrNull()
+                }
+                record("${photos.size} x 4000x3000 JPG -> PDF (RAM, preset $preset)", when {
+                    r.isFailure -> "FAILED: ${r.exceptionOrNull()?.message}"
+                    pages != photos.size -> "pageCount $pages, expected ${photos.size}"
+                    threshold && growthMb > 100 -> "PSS grew $growthMb MB"
+                    else -> null
+                }, ms, created.sumOf { it.size }, "peak PSS growth $growthMb MB, $ms ms")
+                created.forEach { OutputManager.deleteOutputFile(ctx, it) }
+            }
+            ramRun(0, threshold = true)
+            ramRun(1, threshold = false)
+        }
+        dir.deleteRecursively()
     }
 
     private suspend fun documentCases() {
