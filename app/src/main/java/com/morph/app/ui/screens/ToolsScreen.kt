@@ -101,7 +101,7 @@ fun ToolsScreen(
             spec("image", strings.toolImageTitle, strings.toolImageDesc, Icons.Rounded.Image, FileCategory.IMAGE, FileCategoryManager.extensionsOf(FileCategory.IMAGE) - "svg"),
             spec("svg", strings.toolSvgTitle, strings.toolSvgDesc, Icons.Rounded.Gesture, FileCategory.IMAGE, listOf("svg")),
             spec("pdf", strings.toolPdfTitle, strings.toolPdfDesc, Icons.Rounded.PictureAsPdf, FileCategory.PDF, listOf("pdf")),
-            spec("epub", strings.toolEpubTitle, strings.toolEpubDesc, Icons.AutoMirrored.Rounded.MenuBook, FileCategory.EBOOK, listOf("epub", "txt", "docx", "md"))
+            spec("epub", strings.toolEpubTitle, strings.toolEpubDesc, Icons.AutoMirrored.Rounded.MenuBook, FileCategory.EBOOK, listOf("epub", "txt", "docx", "md", "pdf"))
         ).filter { it.from.isNotEmpty() }
     }
 

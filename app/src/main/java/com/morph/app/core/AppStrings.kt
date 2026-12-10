@@ -51,6 +51,10 @@ interface Strings {
     fun epubChunkTitle(index: Int): String
     val engineReadingDocument: String
     val engineErrDocxInvalid: String
+    val engineErrPdfPassword: String
+    val engineErrPdfDamaged: String
+    val engineErrPdfNoText: String
+    val engineErrPdfNoEngine: String
     val epubNotesTitle: String
     val webUrlNotSupportedToast: String
     val noFilesFromShareToast: String
@@ -398,6 +402,10 @@ object IndonesianStrings : Strings {
     override fun epubChunkTitle(index: Int) = "Bagian $index"
     override val engineReadingDocument = "Membaca dokumen..."
     override val engineErrDocxInvalid = "File DOCX ini rusak, dikunci kata sandi, atau bukan dokumen Word."
+    override val engineErrPdfPassword = "PDF ini dikunci dengan kata sandi. Buka kuncinya dulu, lalu coba lagi."
+    override val engineErrPdfDamaged = "File PDF ini rusak atau bukan dokumen PDF."
+    override val engineErrPdfNoText = "PDF ini tidak berisi teks yang bisa dibaca (kemungkinan hasil scan). Morph belum bisa membaca teks dari gambar."
+    override val engineErrPdfNoEngine = "Pembaca teks PDF tidak tersedia di perangkat ini."
     override val epubNotesTitle = "Catatan"
     override val webUrlNotSupportedToast = "Morph adalah converter file offline. Format URL atau teks web tidak didukung."
     override val noFilesFromShareToast = "Tidak ada file yang dapat diproses dari Share."
@@ -476,7 +484,7 @@ object IndonesianStrings : Strings {
     override val toolSvgTitle = "SVG Conversion"
     override val toolSvgDesc = "Ubah grafik vektor SVG menjadi gambar raster yang dapat dibuka di galeri atau dibagikan."
     override val toolEpubTitle = "E-book & dokumen"
-    override val toolEpubDesc = "Ubah DOCX, Markdown, atau TXT menjadi EPUB lengkap dengan bab dan daftar isi, atau ambil teksnya saja. Buku EPUB juga bisa diekstrak menjadi teks."
+    override val toolEpubDesc = "Ubah PDF, DOCX, Markdown, atau TXT menjadi EPUB lengkap dengan bab dan daftar isi, atau ambil teksnya saja. Buku EPUB juga bisa diekstrak menjadi teks."
     override val toolImageTitle = "Image Conversion"
     override val toolImageDesc = "Ubah format gambar dengan penanganan transparansi dan pilihan output yang beragam."
     override val toolsOtherWaysTitle = "Cara Lain Menggunakan Morph"
@@ -735,6 +743,10 @@ object EnglishStrings : Strings {
     override fun epubChunkTitle(index: Int) = "Part $index"
     override val engineReadingDocument = "Reading document..."
     override val engineErrDocxInvalid = "This DOCX file is damaged, password-protected, or not a Word document."
+    override val engineErrPdfPassword = "This PDF is password-protected. Unlock it first, then try again."
+    override val engineErrPdfDamaged = "This PDF file is damaged or not a PDF document."
+    override val engineErrPdfNoText = "This PDF has no readable text (it is probably a scan). Morph can't read text from images yet."
+    override val engineErrPdfNoEngine = "The PDF text reader is not available on this device."
     override val epubNotesTitle = "Notes"
     override val webUrlNotSupportedToast = "Morph is an offline file converter. Web URLs or plain text are not supported."
     override val noFilesFromShareToast = "No files found to process from Share."
@@ -813,7 +825,7 @@ object EnglishStrings : Strings {
     override val toolSvgTitle = "SVG Conversion"
     override val toolSvgDesc = "Convert SVG vector graphics into raster images for gallery viewing and sharing."
     override val toolEpubTitle = "E-books & documents"
-    override val toolEpubDesc = "Turn DOCX, Markdown or TXT into an EPUB with chapters and a table of contents, or keep just the text. EPUB books can be extracted to text too."
+    override val toolEpubDesc = "Turn PDF, DOCX, Markdown or TXT into an EPUB with chapters and a table of contents, or keep just the text. EPUB books can be extracted to text too."
     override val toolImageTitle = "Image Conversion"
     override val toolImageDesc = "Convert image formats with transparency handling and multiple output options."
     override val toolsOtherWaysTitle = "More Ways to Use Morph"

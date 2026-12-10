@@ -5,10 +5,25 @@ project(morph_native C CXX ASM)
 
 set(X264_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/x264)
 
+# --- PDF text extraction (PBI 6.6): prebuilt PDFium (see pdfium/VERSION) behind a thin JNI layer ---
+add_library(pdfium SHARED IMPORTED)
+set_target_properties(pdfium PROPERTIES
+    IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/pdfium/lib/${ANDROID_ABI}/libpdfium.so)
+add_library(morph-pdf SHARED morph_pdf.cpp)
+target_include_directories(morph-pdf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/pdfium/include)
+target_compile_features(morph-pdf PRIVATE cxx_std_17)
+target_compile_options(morph-pdf PRIVATE -O2 -Wall -Wextra)
+target_link_libraries(morph-pdf PRIVATE pdfium log)
+target_link_options(morph-pdf PRIVATE "-Wl,-z,max-page-size=16384")
+
 # x264 is GPL source kept outside git (third_party/ is gitignored). Without it nothing is built,
 # MorphNative.isAvailable stays false and Morph keeps using libopenh264.
 if(NOT EXISTS ${X264_DIR}/x264.h)
     message(WARNING "x264 source not found in ${X264_DIR}: building without morph-native")
+    return()
+endif()
+# x264's asm is AArch64-only: morph-pdf is the only library on other ABIs
+if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
     return()
 endif()
 

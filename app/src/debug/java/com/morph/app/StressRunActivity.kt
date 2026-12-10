@@ -35,6 +35,7 @@ import com.morph.app.core.JpegPdfWriter
 import com.morph.app.core.readJpegInfo
 import com.morph.app.core.MorphOutputFile
 import com.morph.app.core.OutputManager
+import com.morph.app.core.Pdfium
 import com.morph.app.core.TrimRange
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +67,7 @@ import kotlin.random.Random
  * each output and deletes it again. Results: logcat tag "MorphStress" and
  * Android/data/com.morph.app/files/stress_report.txt.
  *
- *   adb shell am start -n com.morph.app/.StressRunActivity [--es only video|audio|image|doc|office|special|trim|merge]
+ *   adb shell am start -n com.morph.app/.StressRunActivity [--es only video|audio|image|doc|office|pdf|special|trim|merge]
  */
 class StressRunActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -122,6 +123,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         if (wants("image")) imageCases()
         if (wants("doc")) documentCases()
         if (wants("office")) officeCases()
+        if (wants("pdf")) pdfCases()
         if (wants("special")) specialCases()
         if (wants("trim")) trimCases()
         if (wants("merge")) mergeCases()
@@ -527,6 +529,105 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         }
         runCase(Case(bigMd, "epub", check = { out -> epubProblem(out, listOf("Paragraf 300.40")) }))
         runCase(Case(File(root, "o_kosong.md").apply { writeText("<!-- hanya komentar -->\n\n   \n") }, "epub", expectFail = true))
+    }
+
+    /** PBI 6.6: text PDFs to EPUB/TXT through the real PDFium (libmorph-pdf), which the JVM tests can't load. */
+    private suspend fun pdfCases() {
+        log("--- pdf")
+        fun filler(prefix: String, n: Int) = (1..n).map { "$prefix baris $it berisi teks biasa untuk menguji tata letak dokumen." }
+        val bookPages = listOf(
+            listOf("#Bab 1 Awal", "Pada tanggal tujuh belas Agustus seluruh rakyat merayakan hari kemer-",
+                "dekaan dengan upacara bendera di lapangan desa dan sekolah.", "", "Daftar acara:", "• Upacara bendera", "• Lomba panjat pinang"),
+            filler("Halaman dua", 6),
+            listOf("#Bab 2 Tengah") + filler("Halaman tiga", 4) + "Kalimat ini terus berlanjut melewati batas halaman dan",
+            listOf("akhirnya selesai di halaman berikutnya.") + filler("Halaman empat", 4),
+            listOf("#Bab 3 Akhir") + filler("Halaman lima", 5),
+            filler("Halaman enam", 6)
+        )
+        fun drawBook(doc: PdfDocument) {
+            val body = Paint().apply { textSize = 11f }
+            val head = Paint().apply { textSize = 24f }
+            bookPages.forEachIndexed { i, lines ->
+                val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, i + 1).create())
+                page.canvas.drawText("Buku Uji", 50f, 40f, body)
+                page.canvas.drawText("${i + 1}", 290f, 815f, body)
+                var y = 100f
+                for (line in lines) {
+                    if (line.startsWith("#")) { page.canvas.drawText(line.drop(1), 50f, y, head); y += 40f }
+                    else { if (line.isNotEmpty()) page.canvas.drawText(line, 50f, y, body); y += if (line.isEmpty()) 10f else 14.5f }
+                }
+                doc.finishPage(page)
+            }
+        }
+        val book = File(root, "o_buku.pdf").also { f -> PdfDocument().also { drawBook(it); f.outputStream().use { o -> it.writeTo(o) }; it.close() } }
+        val markers = listOf("Bab 1 Awal", "Bab 2 Tengah", "Bab 3 Akhir", "kemerdekaan", "melewati batas halaman dan akhirnya selesai")
+        // The system's own PDFium (PdfRenderer) loads first, then ours: both copies must coexist in one process
+        run {
+            val t0 = SystemClock.elapsedRealtime()
+            val problem = runCatching {
+                ParcelFileDescriptor.open(book, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                    PdfRenderer(fd).use { if (it.pageCount != 6) "PdfRenderer saw ${it.pageCount} pages, expected 6" else null }
+                }
+            }.getOrElse { "PdfRenderer failed: $it" }
+            record("PdfRenderer opens o_buku.pdf before libmorph-pdf loads", problem, SystemClock.elapsedRealtime() - t0, book.length())
+        }
+        record("o_buku.pdf page 1 font sizes (heading 24, body 11)", pdfSizeProblem(book, "Bab 1 Awal" to 24f, "Pada tanggal" to 11f), 0, 0)
+        val bookTitles = listOf("Bab 1 Awal", "Bab 2 Tengah", "Bab 3 Akhir")
+        runCase(Case(book, "epub", check = { out ->
+            epubProblem(out, markers) ?: navProblem(out, bookTitles)
+                ?: if ("Buku Uji" in EpubParser.parseEpubToText(out)) "running head \"Buku Uji\" kept" else null
+        }))
+        runCase(Case(book, "txt", check = { out ->
+            val t = out.readText()
+            markers.firstOrNull { it !in t }?.let { m ->
+                // Show what is there instead, hidden characters spelled out
+                val at = t.indexOf(m.take(5)).coerceAtLeast(0)
+                val near = t.substring(at, minOf(t.length, at + 30)).map { if (it < ' ' || it.code in 0x7F..0xBF) "\\u%04X".format(it.code) else "$it" }.joinToString("")
+                "\"$m\" missing near: $near"
+            }
+                ?: if ("Buku Uji" in t) "running head kept"
+                else if (t.lines().any { it.trim().matches(Regex("\\d{1,3}")) }) "page number kept" else null
+        }))
+
+        // Producers like Ghostscript write "/F1 1 Tf" and scale with the text matrix: sizes must still come out as 24 / 11
+        val matrix = File(root, "o_matriks.pdf").also { writeMatrixPdf(it) }
+        record("o_matriks.pdf font sizes (heading 24, body 11)", pdfSizeProblem(matrix, "Bab Satu" to 24f, "Isi bab satu baris 1" to 11f), 0, 0)
+        runCase(Case(matrix, "epub", check = { out -> epubProblem(out, listOf("Bab Satu", "Bab Dua")) ?: navProblem(out, listOf("Bab Satu", "Bab Dua")) }))
+
+        // A page that is only a picture has no text: a clear error, not an empty book
+        val scan = File(root, "o_scan.pdf").also { f ->
+            val doc = PdfDocument()
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
+            val png = png(400, 560, noise = true, seed = 5)
+            BitmapFactory.decodeByteArray(png, 0, png.size).let { page.canvas.drawBitmap(it, null, android.graphics.Rect(0, 0, 595, 842), null); it.recycle() }
+            doc.finishPage(page)
+            f.outputStream().use { doc.writeTo(it) }
+            doc.close()
+        }
+        runCase(Case(scan, "txt", expectFail = true))
+        runCase(Case(File(root, "o_rusak.pdf").apply { writeBytes(Random(4).nextBytes(4096)) }, "epub", expectFail = true))
+
+        // 300 pages x 40 lines (time is in the PASS line)
+        val big = File(root, "o_besar.pdf").also { f ->
+            val doc = PdfDocument()
+            val paint = Paint().apply { textSize = 11f }
+            for (p in 1..300) {
+                val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, p).create())
+                for (l in 1..40) page.canvas.drawText("Halaman $p baris $l: teks panjang untuk menguji kecepatan pembacaan dokumen.", 50f, 100f + (l - 1) * 17f, paint)
+                doc.finishPage(page)
+            }
+            f.outputStream().use { doc.writeTo(it) }
+            doc.close()
+        }
+        runCase(Case(big, "epub", check = { out -> epubProblem(out, listOf("Halaman 300 baris 40")) }))
+        // The same book through PDFium alone: splits the time above into native text vs Kotlin layout + EPUB
+        val t0 = SystemClock.elapsedRealtime()
+        val chars = synchronized(Pdfium) {
+            val doc = Pdfium.open(big.absolutePath)
+            try { (0 until Pdfium.pageCount(doc)).sumOf { (Pdfium.pageChars(doc, it)?.size ?: 0) / 7 } } finally { Pdfium.close(doc) }
+        }
+        record("o_besar.pdf PDFium text only ($chars chars)", if (chars > 0) null else "no chars", SystemClock.elapsedRealtime() - t0, big.length())
+        listOf(book, matrix, scan, big, File(root, "o_rusak.pdf")).forEach { it.delete() }
     }
 
     private suspend fun specialCases() {
@@ -997,6 +1098,60 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         }
         val text = runCatching { EpubParser.parseEpubToText(out) }.getOrElse { return "unreadable EPUB: ${it.message}" }
         return markers.firstOrNull { it !in text }?.let { "\"$it\" missing" }
+    }
+
+    /** Every chapter title is a navigation entry (toc.ncx), not just somewhere in the text: a heading that degraded into a paragraph fails. */
+    private fun navProblem(out: File, titles: List<String>): String? {
+        val ncx = java.util.zip.ZipFile(out).use { z -> z.getInputStream(z.getEntry("OEBPS/toc.ncx")).readBytes().toString(Charsets.UTF_8) }
+        return titles.firstOrNull { "<text>$it</text>" !in ncx }?.let { "\"$it\" is not in toc.ncx" }
+    }
+
+    /** Reads page 1 through Pdfium.pageChars and compares the font size of the char where each text starts. */
+    private fun pdfSizeProblem(file: File, vararg expected: Pair<String, Float>): String? {
+        val chars = synchronized(Pdfium) {
+            val doc = Pdfium.open(file.absolutePath)
+            if (Pdfium.isOpenError(doc)) return "Pdfium.open failed: $doc"
+            try { Pdfium.pageChars(doc, 0) } finally { Pdfium.close(doc) }
+        } ?: return "page 1 did not load"
+        val text = String(CharArray((chars.size - 2) / 7) { chars[2 + it * 7].toInt().toChar() })
+        for ((needle, size) in expected) {
+            val at = text.indexOf(needle)
+            if (at < 0) return "\"$needle\" not found in the page text"
+            val got = chars[2 + at * 7 + 5]
+            if (Math.abs(got - size) > 1f) return "\"$needle\" has font size $got, expected $size"
+        }
+        return null
+    }
+
+    /** Hand-written PDF: Helvetica (base 14), "/F1 1 Tf" and the real size in the text matrix. */
+    private fun writeMatrixPdf(file: File) {
+        val content = StringBuilder()
+        var y = 780f
+        for (chapter in listOf("Satu", "Dua")) {
+            content.append("BT /F1 1 Tf 24 0 0 24 50 $y Tm (Bab $chapter) Tj ET\n")
+            y -= 36f
+            for (n in 1..3) {
+                content.append("BT /F1 1 Tf 11 0 0 11 50 $y Tm (Isi bab ${chapter.lowercase()} baris $n berisi teks biasa.) Tj ET\n")
+                y -= 14.5f
+            }
+            y -= 40f
+        }
+        val objects = listOf(
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Length ${content.length} >>\nstream\n${content}endstream"
+        )
+        val pdf = StringBuilder("%PDF-1.4\n")
+        val offsets = objects.mapIndexed { i, body ->
+            pdf.length.also { pdf.append("${i + 1} 0 obj\n$body\nendobj\n") }
+        }
+        val xref = pdf.length
+        pdf.append("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")
+        offsets.forEach { pdf.append("%010d 00000 n \n".format(it)) }
+        pdf.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+        file.writeBytes(pdf.toString().toByteArray(Charsets.ISO_8859_1))
     }
 
     private fun writeDocx(file: File, body: String, images: List<ByteArray> = emptyList(), prolog: String = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>") {

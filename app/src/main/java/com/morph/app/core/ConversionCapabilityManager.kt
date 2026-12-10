@@ -146,7 +146,7 @@ object ConversionCapabilityManager {
                 targets.addAll(listOf("txt"))
             }
             originalExt == "pdf" || mimeType == "application/pdf" -> {
-                targets.addAll(listOf("pdf", "jpg", "png"))
+                targets.addAll(listOf("pdf", "jpg", "png", "epub", "txt"))
             }
             category == FileCategory.VIDEO -> {
                 targets.addAll(listOf("mp4", "mkv", "mov", "webm", "gif", "avi", "mp3", "m4a", "wav", "flac", "ogg", "opus"))

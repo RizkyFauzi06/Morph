@@ -170,7 +170,7 @@ object MorphEngine {
         inputExt == "dds" && targetExt == "png" -> Route.DDS_TO_PNG
         inputExt == "epub" && targetExt == "txt" -> Route.EPUB_TO_TXT
         inputExt == "txt" && targetExt == "epub" -> Route.TXT_TO_EPUB
-        inputExt in setOf("docx", "md", "markdown") && targetExt in setOf("epub", "txt") -> Route.DOCUMENT
+        inputExt in setOf("pdf", "docx", "md", "markdown") && targetExt in setOf("epub", "txt") -> Route.DOCUMENT
         isDecodableImage(inputExt) && targetExt in listOf("png", "jpg", "jpeg", "webp", "bmp") -> Route.IMAGE
         else -> Route.MEDIA // video and audio through FFmpeg
     }
@@ -1459,7 +1459,7 @@ object MorphEngine {
         }
     }
 
-    // --- DOCX / Markdown -> EPUB or TXT (PBI 6.4) ---
+    // --- DOCX / Markdown (PBI 6.4) and PDF (PBI 6.6) -> EPUB or TXT ---
     private suspend fun convertDocument(
         context: Context,
         inputUri: Uri,
@@ -1472,27 +1472,29 @@ object MorphEngine {
     ) {
         val strings = AppStrings.get()
         val job = currentCoroutineContext()[Job]
-        // DOCX is a ZIP: ZipFile needs a real file to seek in
-        val tempInput = if (inputExt == "docx") OutputManager.createTempFile(context, "in_docx", "docx") else null
+        // DOCX is a ZIP and PDFium opens a path: both need a real file to seek in
+        val tempInput = if (inputExt == "docx" || inputExt == "pdf") OutputManager.createTempFile(context, "in_$inputExt", inputExt) else null
         val tempOutput = OutputManager.createTempFile(context, "out_doc", targetExt)
 
         try {
             updateProgress(targetExt, strings.engineReadingDocument, 10, onProgress)
-            val docx = tempInput?.let { file ->
+            val reader: java.io.Closeable? = tempInput?.let { file ->
                 context.contentResolver.openInputStream(inputUri)?.use { input ->
                     FileOutputStream(file).use { output -> input.copyTo(output) }
                 } ?: throw IOException(strings.engineErrReadInput)
-                DocxReader(file)
+                if (inputExt == "pdf") PdfReader(file) else DocxReader(file)
             }
-            // The reader stays open until the EPUB is written: pictures are copied straight from the DOCX
-            docx.use {
-                val book = if (docx != null) {
-                    docx.read { job?.ensureActive() }
-                } else {
-                    // shortcut: whole Markdown file in memory, like TXT -> EPUB; fine for notes and books
-                    val bytes = context.contentResolver.openInputStream(inputUri)?.use { it.readBytes() }
-                        ?: throw IOException(strings.engineErrReadInput)
-                    MarkdownReader.read(EpubBuilder.decodeText(bytes))
+            // A DOCX reader stays open until the EPUB is written: its pictures are copied straight from the ZIP
+            reader.use {
+                val book = when (reader) {
+                    is PdfReader -> reader.read { job?.ensureActive() }
+                    is DocxReader -> reader.read { job?.ensureActive() }
+                    else -> {
+                        // shortcut: whole Markdown file in memory, like TXT -> EPUB; fine for notes and books
+                        val bytes = context.contentResolver.openInputStream(inputUri)?.use { it.readBytes() }
+                            ?: throw IOException(strings.engineErrReadInput)
+                        MarkdownReader.read(EpubBuilder.decodeText(bytes))
+                    }
                 }
                 if (book.blocks.isEmpty()) throw IOException(strings.engineErrInputEmpty)
                 job?.ensureActive()
