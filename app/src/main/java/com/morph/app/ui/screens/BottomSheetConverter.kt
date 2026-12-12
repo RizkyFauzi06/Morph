@@ -50,6 +50,7 @@ import com.morph.app.core.ConversionCapabilityManager
 import com.morph.app.core.ConversionJobRequest
 import com.morph.app.core.ConversionQueueManager
 import com.morph.app.core.FileCategoryManager
+import com.morph.app.core.ImageOrder
 import com.morph.app.core.SelectedFileItem
 import com.morph.app.core.TrimRange
 import com.morph.app.core.formatClipTime
@@ -88,11 +89,14 @@ fun BottomSheetConverter(
     val totalSize = remember(selectedFiles) { selectedFiles.sumOf { it.sizeBytes } }
 
     // Kelompokkan berkas berdasarkan format sumber
-    val groupedFiles = remember(selectedFiles) {
-        selectedFiles.groupBy { file ->
-            file.fileName.substringAfterLast('.', "lain").trim().lowercase()
-        }
-    }
+    val groupedFiles = remember(selectedFiles) { selectedFiles.groupBy(::sourceExtOf) }
+
+    // PBI 6.7: page order of merged photos, as indices into selectedFiles. Only this order changes:
+    // reordering selectedFiles or groupedFiles would reset every format and quality choice.
+    var imageOrder by remember(selectedFiles) { mutableStateOf(selectedFiles.indices.toList()) }
+    val orderedFiles = remember(selectedFiles, imageOrder) { imageOrder.map { selectedFiles[it] } }
+    val orderedGroups = remember(orderedFiles) { orderedFiles.groupBy(::sourceExtOf) }
+    var arranging by remember(selectedFiles) { mutableStateOf<List<String>?>(null) }
 
     // Format target per kelompok (key: format sumber, value: target format)
     val targetFormatPerGroup = remember(groupedFiles) {
@@ -139,7 +143,7 @@ fun BottomSheetConverter(
     val singleOutput: Pair<String, String>? = run {
         val outputs = mutableListOf<Pair<String, String>>() // (input the output is named after, extension)
         if (crossMergeActive) {
-            selectedFiles.firstOrNull { it.fileName.substringAfterLast('.', "").trim().lowercase() in crossMergeGroups }
+            orderedFiles.firstOrNull { it.fileName.substringAfterLast('.', "").trim().lowercase() in crossMergeGroups }
                 ?.let { outputs += it.fileName to "pdf" }
         }
         groupedFiles.forEach { (srcExt, files) ->
@@ -147,12 +151,20 @@ fun BottomSheetConverter(
             val target = targetFormatPerGroup[srcExt]?.takeIf { it.isNotBlank() } ?: return@forEach
             val merges = srcExt in listOf("png", "jpg", "jpeg", "webp") && target.equals("pdf", ignoreCase = true) &&
                 files.size > 1 && (pdfMergeOptionPerGroup[srcExt] ?: true)
-            if (merges) outputs += files.first().fileName to "pdf" else files.forEach { outputs += it.fileName to target.lowercase() }
+            if (merges) outputs += orderedGroups.getValue(srcExt).first().fileName to "pdf"
+            else files.forEach { outputs += it.fileName to target.lowercase() }
         }
         outputs.singleOrNull()
     }
     val defaultOutputBase = singleOutput?.let { OutputManager.sanitizedBaseName(it.first) } ?: ""
-    var outputNameField by remember(defaultOutputBase) { mutableStateOf(TextFieldValue(defaultOutputBase)) }
+    // Keyed on the files, not the default name: moving another photo to page 1 keeps a typed name
+    var outputNameField by remember(selectedFiles) { mutableStateOf(TextFieldValue(defaultOutputBase)) }
+    var shownDefaultBase by remember(selectedFiles) { mutableStateOf(defaultOutputBase) }
+    if (shownDefaultBase != defaultOutputBase) {
+        val next = ImageOrder.nextName(outputNameField.text, shownDefaultBase, defaultOutputBase)
+        if (next != outputNameField.text) outputNameField = TextFieldValue(next)
+        shownDefaultBase = defaultOutputBase
+    }
     val typedOutputName = outputNameField.text.trim()
     // Empty means "use the original name", so only characters and length can block Convert
     val outputNameError = if (singleOutput == null || typedOutputName.isEmpty()) null else OutputManager.fileNameError(typedOutputName)
@@ -175,8 +187,8 @@ fun BottomSheetConverter(
         val requests = mutableListOf<ConversionJobRequest>()
 
         if (crossMergeActive) {
-            // Selection order, not group order, so pages follow the order the user picked
-            val mergeFiles = selectedFiles.filter {
+            // Page order, not group order: as received until the user arranges it
+            val mergeFiles = orderedFiles.filter {
                 it.fileName.substringAfterLast('.', "").trim().lowercase() in crossMergeGroups
             }
             val first = mergeFiles.first()
@@ -208,8 +220,9 @@ fun BottomSheetConverter(
             val shouldMerge = isImageToPdf && filesInGroup.size > 1 && (pdfMergeOptionPerGroup[srcExt] ?: true)
 
             if (shouldMerge) {
-                val first = filesInGroup.first()
-                val extraUris = filesInGroup.drop(1).map { it.uri }
+                val pages = orderedGroups.getValue(srcExt)
+                val first = pages.first()
+                val extraUris = pages.drop(1).map { it.uri }
                 val baseName = first.fileName.substringBeforeLast('.', "morph_merged")
                 requests.add(
                     ConversionJobRequest(
@@ -254,6 +267,18 @@ fun BottomSheetConverter(
         context.startForegroundService(serviceIntent)
 
         onConvertStarted()
+    }
+
+    // One entry per merged PDF: the source formats that go into it
+    val mergedPdfs: List<List<String>> = if (crossMergeActive) listOf(crossMergeGroups) else
+        groupedFiles.filter { (srcExt, files) ->
+            srcExt in listOf("png", "jpg", "jpeg", "webp") &&
+                (targetFormatPerGroup[srcExt] ?: "").equals("pdf", ignoreCase = true) &&
+                files.size > 1 &&
+                (pdfMergeOptionPerGroup[srcExt] ?: true)
+        }.keys.map { listOf(it) }
+    val pagesOf: (List<String>) -> List<Int> = { formats ->
+        imageOrder.filter { sourceExtOf(selectedFiles[it]) in formats }
     }
 
     ModalBottomSheet(
@@ -585,6 +610,14 @@ fun BottomSheetConverter(
                 }
             }
 
+            mergedPdfs.forEach { formats ->
+                val pages = pagesOf(formats)
+                PageOrderCard(
+                    firstName = selectedFiles[pages.first()].fileName,
+                    lastName = selectedFiles[pages.last()].fileName,
+                    onArrange = { arranging = formats }
+                )
+            }
         }
 
         // --- CTA ---
@@ -592,15 +625,9 @@ fun BottomSheetConverter(
         val allGroupsConfigured = groupedFiles.keys.any { key ->
             !targetFormatPerGroup[key].isNullOrBlank()
         }
-        val isMergeActive = crossMergeActive || groupedFiles.any { (srcExt, files) ->
-            srcExt in listOf("png", "jpg", "jpeg", "webp") &&
-                (targetFormatPerGroup[srcExt] ?: "").equals("pdf", ignoreCase = true) &&
-                files.size > 1 &&
-                (pdfMergeOptionPerGroup[srcExt] ?: true)
-        }
         val ctaLabel = when {
             !isBatchMode -> strings.btnConvert
-            isMergeActive -> strings.btnMergeAndConvert(selectedFiles.size)
+            mergedPdfs.isNotEmpty() -> strings.btnMergeAndConvert(selectedFiles.size)
             else -> strings.btnConvertBatch(selectedFiles.size)
         }
         val ctaInteraction = remember { MutableInteractionSource() }
@@ -638,9 +665,50 @@ fun BottomSheetConverter(
             )
         }
     }
+
+    // Its own full screen: the sheet scrolls and can't hold a long list
+    arranging?.let { formats ->
+        ImageOrderDialog(
+            files = selectedFiles,
+            order = pagesOf(formats),
+            onOrderChange = { imageOrder = ImageOrder.withPart(imageOrder, it) },
+            onDismiss = { arranging = null }
+        )
+    }
 }
 
 private val VIDEO_TARGETS = setOf("mp4", "mkv", "mov", "webm", "avi")
+
+private fun sourceExtOf(file: SelectedFileItem): String =
+    file.fileName.substringAfterLast('.', "lain").trim().lowercase()
+
+/** PBI 6.7: shows where one merged PDF starts and ends, and opens the arranging screen. */
+@Composable
+private fun PageOrderCard(firstName: String, lastName: String, onArrange: () -> Unit) {
+    val strings = AppStrings.current
+    val scheme = MaterialTheme.colorScheme
+    MorphCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = MorphSpace.m, top = MorphSpace.m, bottom = MorphSpace.m),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(strings.imageOrderTitle, style = MaterialTheme.typography.titleSmall, color = scheme.onSurface)
+                Text(
+                    "$firstName → $lastName",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(MorphSpace.m))
+            OutlinedButton(onClick = onArrange) { Text(strings.imageOrderEdit) }
+        }
+    }
+}
 
 /** Clip length from the container header, 0 when the provider or the file won't say. */
 private fun readClipDurationMs(context: Context, uri: Uri): Long {

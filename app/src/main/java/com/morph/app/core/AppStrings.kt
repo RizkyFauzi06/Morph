@@ -212,6 +212,17 @@ interface Strings {
     val pdfModeSeparate: String
     fun pdfModeMergeDesc(count: Int): String
     val pdfModeSeparateDesc: String
+
+    // PBI 6.7: page order of the photos that become one PDF
+    val imageOrderTitle: String
+    val imageOrderEdit: String
+    val imageOrderAsc: String
+    val imageOrderDesc: String
+    val imageOrderReverse: String
+    val imageOrderMoveUp: String
+    val imageOrderMoveDown: String
+    fun imageOrderHandle(name: String): String
+
     val historyTitle: String
     fun historyCount(count: Int): String
     val instantSupportedLabel: String
@@ -562,6 +573,14 @@ object IndonesianStrings : Strings {
     override val pdfModeSeparate = "PDF terpisah"
     override fun pdfModeMergeDesc(count: Int) = "$count gambar digabung menjadi satu dokumen."
     override val pdfModeSeparateDesc = "Setiap gambar menjadi PDF sendiri."
+    override val imageOrderTitle = "Urutan halaman"
+    override val imageOrderEdit = "Atur"
+    override val imageOrderAsc = "A–Z"
+    override val imageOrderDesc = "Z–A"
+    override val imageOrderReverse = "Balik"
+    override val imageOrderMoveUp = "Naikkan"
+    override val imageOrderMoveDown = "Turunkan"
+    override fun imageOrderHandle(name: String) = "Geser $name"
     override val historyTitle = "Riwayat"
     override fun historyCount(count: Int) = "$count file"
     override val instantSupportedLabel = "Mendukung Instan"
@@ -662,7 +681,7 @@ object IndonesianStrings : Strings {
     override val instantSkippedTrim = "Mode Instan tidak dipakai: video yang dipotong di-encode ulang agar potongannya tepat."
     override fun pdfAlreadyOptimal(size: String) = "PDF ini sudah optimal ($size) dan tidak bisa diperkecil lagi. File asli tetap dipakai, tidak ada file baru yang disimpan."
     override val crossMergePdfTitle = "Gabungkan semua gambar ke satu PDF"
-    override fun crossMergePdfDesc(parts: String, total: Int) = "$parts jadi satu PDF berisi $total halaman, urut sesuai pilihan Anda."
+    override fun crossMergePdfDesc(parts: String, total: Int) = "$parts jadi satu PDF berisi $total halaman."
     override val noTargetFormatAvailable = "Format ini belum bisa dikonversi. File ini akan dilewati."
     override fun engineBuildingPdfPage(curr: Int, total: Int) = "Menyusun lembar $curr dari $total..."
     override val engineSavingPdfDoc = "Menyimpan dokumen PDF..."
@@ -907,6 +926,14 @@ object EnglishStrings : Strings {
     override val pdfModeSeparate = "Separate PDFs"
     override fun pdfModeMergeDesc(count: Int) = "$count images combined into one document."
     override val pdfModeSeparateDesc = "Each image becomes its own PDF."
+    override val imageOrderTitle = "Page order"
+    override val imageOrderEdit = "Arrange"
+    override val imageOrderAsc = "A–Z"
+    override val imageOrderDesc = "Z–A"
+    override val imageOrderReverse = "Reverse"
+    override val imageOrderMoveUp = "Move up"
+    override val imageOrderMoveDown = "Move down"
+    override fun imageOrderHandle(name: String) = "Drag $name"
     override val historyTitle = "History"
     override fun historyCount(count: Int) = if (count == 1) "1 file" else "$count files"
     override val instantSupportedLabel = "Instant supported"
@@ -1007,7 +1034,7 @@ object EnglishStrings : Strings {
     override val instantSkippedTrim = "Instant mode was not used: a trimmed video is re-encoded so the cut lands exactly."
     override fun pdfAlreadyOptimal(size: String) = "This PDF is already optimal ($size) and can't be made smaller. The original is kept and no new file was saved."
     override val crossMergePdfTitle = "Combine all images into one PDF"
-    override fun crossMergePdfDesc(parts: String, total: Int) = "$parts become one PDF with $total pages, in the order you picked them."
+    override fun crossMergePdfDesc(parts: String, total: Int) = "$parts become one PDF with $total pages."
     override val noTargetFormatAvailable = "This format cannot be converted yet. These files will be skipped."
     override fun engineBuildingPdfPage(curr: Int, total: Int) = "Building page $curr of $total..."
     override val engineSavingPdfDoc = "Saving PDF document..."

@@ -55,6 +55,7 @@ google-services.json
 .continue-here*.md
 PROJECT_HANDOFF*.md
 Morph_Conversion_Engine_Checkup.md
+CLAUDE.md
 
 # Ignore UI/UX Handoff docs and local font assets
 docs/Morph_UI_UX_Handoff/
