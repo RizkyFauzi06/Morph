@@ -218,4 +218,88 @@ class PdfLayoutTest {
         val b = layout(page(L("Banyak anak\u0002anak bermain di halaman.")))
         assertEquals("Banyak anak-anak bermain di halaman.", texts(b).joinToString(" "))
     }
+
+    private fun pic(
+        page: Int,
+        l: Float,
+        b: Float,
+        r: Float,
+        t: Float,
+        hash: Long = 100L,
+        kind: Int = Pdfium.IMAGE_JPEG
+    ) = PdfPicture(page, PdfBox(l, b, r, t), kind, 0, 200, 200, hash)
+
+    @Test
+    fun pictureSitsBetweenItsNeighbours() {
+        val l = PdfLayout()
+        l.addPage(
+            page(L("Paragraf di atas gambar.", y = 700f), L("Paragraf di bawah gambar.", y = 400f)),
+            listOf(pic(0, 50f, 450f, 300f, 650f, hash = 0xabcL, kind = Pdfium.IMAGE_PNG))
+        )
+        val book = l.build()
+        assertEquals(3, book.blocks.size)
+        assertEquals("Paragraf di atas gambar.", text(book.blocks[0]))
+        val mid = (book.blocks[1] as DocBlock.Paragraph).content.single() as DocInline.Picture
+        assertEquals("images/abc.png", mid.src)
+        assertEquals("Paragraf di bawah gambar.", text(book.blocks[2]))
+        assertEquals(listOf("images/abc.png"), l.pictures.map { it.href })
+    }
+
+    @Test
+    fun pictureNeverSplitsAParagraph() {
+        val l = PdfLayout()
+        l.addPage(page(L("Awal paragraf"), L("yang belum selesai dan")))
+        l.addPage(
+            page(
+                L("berlanjut di halaman berikutnya.", y = 600f),
+                L("Paragraf lain.", y = 570f, gap = 10f)
+            ),
+            listOf(pic(1, 50f, 650f, 300f, 780f, hash = 0x55L))
+        )
+        val book = l.build()
+        assertEquals(3, book.blocks.size)
+        assertEquals("Awal paragraf yang belum selesai dan berlanjut di halaman berikutnya.", text(book.blocks[0]))
+        val p = (book.blocks[1] as DocBlock.Paragraph).content.single() as DocInline.Picture
+        assertEquals("images/55.jpg", p.src)
+        assertEquals("Paragraf lain.", text(book.blocks[2]))
+    }
+
+    @Test
+    fun repeatedLogoIsDropped() {
+        val l = PdfLayout()
+        repeat(3) { p ->
+            l.addPage(
+                page(L("Isi halaman ${p + 1}.", y = 600f)),
+                listOf(pic(p, 50f, 750f, 150f, 790f, hash = 0x999L, kind = Pdfium.IMAGE_PNG))
+            )
+        }
+        val book = l.build()
+        assertTrue(l.pictures.isEmpty())
+        assertTrue(book.blocks.none { b -> b is DocBlock.Paragraph && b.content.any { it is DocInline.Picture } })
+
+        val l2 = PdfLayout()
+        repeat(4) { p ->
+            val pics = if (p < 3) listOf(pic(p, 200f, 300f, 300f, 400f, hash = 0x888L)) else emptyList()
+            l2.addPage(page(L("Halaman ${p + 1}.", y = 600f)), pics)
+        }
+        val book2 = l2.build()
+        assertTrue(l2.pictures.isEmpty())
+        assertTrue(book2.blocks.none { b -> b is DocBlock.Paragraph && b.content.any { it is DocInline.Picture } })
+    }
+
+    @Test
+    fun scannedPagesAreAllKept() {
+        val l = PdfLayout()
+        repeat(3) { p ->
+            l.addPage(
+                floatArrayOf(600f, 800f),
+                listOf(pic(p, 0f, 0f, 600f, 800f, hash = 1000L + p, kind = Pdfium.IMAGE_COPY))
+            )
+        }
+        val book = l.build()
+        assertEquals(3, book.blocks.size)
+        assertEquals(3, l.pictures.size)
+        val srcs = book.blocks.map { ((it as DocBlock.Paragraph).content.single() as DocInline.Picture).src }
+        assertEquals(listOf("images/3e8.jpg", "images/3e9.jpg", "images/3ea.jpg"), srcs)
+    }
 }

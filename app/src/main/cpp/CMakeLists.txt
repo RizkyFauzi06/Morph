@@ -13,7 +13,7 @@ add_library(morph-pdf SHARED morph_pdf.cpp)
 target_include_directories(morph-pdf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/pdfium/include)
 target_compile_features(morph-pdf PRIVATE cxx_std_17)
 target_compile_options(morph-pdf PRIVATE -O2 -Wall -Wextra)
-target_link_libraries(morph-pdf PRIVATE pdfium log)
+target_link_libraries(morph-pdf PRIVATE pdfium log jnigraphics)
 target_link_options(morph-pdf PRIVATE "-Wl,-z,max-page-size=16384")
 
 # x264 is GPL source kept outside git (third_party/ is gitignored). Without it nothing is built,

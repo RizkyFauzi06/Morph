@@ -775,7 +775,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         record("o_matriks.pdf font sizes (heading 24, body 11)", pdfSizeProblem(matrix, "Bab Satu" to 24f, "Isi bab satu baris 1" to 11f), 0, 0)
         runCase(Case(matrix, "epub", check = { out -> epubProblem(out, listOf("Bab Satu", "Bab Dua")) ?: navProblem(out, listOf("Bab Satu", "Bab Dua")) }))
 
-        // A page that is only a picture has no text: a clear error, not an empty book
+        // A page that is only a picture has no text: TXT fails with hint, EPUB keeps it as a picture
         val scan = File(root, "o_scan.pdf").also { f ->
             val doc = PdfDocument()
             val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
@@ -786,6 +786,11 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             doc.close()
         }
         runCase(Case(scan, "txt", expectFail = true))
+        runCase(Case(scan, "epub", check = { out -> scanEpubProblem(out) }))
+
+        val gambar = File(root, "o_gambar.pdf")
+        val gambarSpec = writePicturesPdf(gambar)
+        runCase(Case(gambar, "epub", check = { out -> picturesEpubProblem(out, gambarSpec) }))
         runCase(Case(File(root, "o_rusak.pdf").apply { writeBytes(Random(4).nextBytes(4096)) }, "epub", expectFail = true))
 
         // 300 pages x 40 lines (time is in the PASS line)
@@ -808,7 +813,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             try { (0 until Pdfium.pageCount(doc)).sumOf { (Pdfium.pageChars(doc, it)?.size ?: 0) / 7 } } finally { Pdfium.close(doc) }
         }
         record("o_besar.pdf PDFium text only ($chars chars)", if (chars > 0) null else "no chars", SystemClock.elapsedRealtime() - t0, big.length())
-        listOf(book, matrix, scan, big, File(root, "o_rusak.pdf")).forEach { it.delete() }
+        listOf(book, matrix, scan, gambar, big, File(root, "o_rusak.pdf")).forEach { it.delete() }
     }
 
     private suspend fun specialCases() {
@@ -1333,6 +1338,172 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         offsets.forEach { pdf.append("%010d 00000 n \n".format(it)) }
         pdf.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
         file.writeBytes(pdf.toString().toByteArray(Charsets.ISO_8859_1))
+    }
+
+    private class PicturesPdfSpec(val jpegA: ByteArray, val jpegB: ByteArray, val jpegD: ByteArray)
+
+    private fun solidJpeg(w: Int, h: Int, color: Int): ByteArray {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(color)
+        return java.io.ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray().also { bmp.recycle() }
+    }
+
+    private fun pdfStream(dictEntries: String, data: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        out.write("<< $dictEntries /Length ${data.size} >>\nstream\n".toByteArray(Charsets.ISO_8859_1))
+        out.write(data)
+        out.write("\nendstream".toByteArray(Charsets.ISO_8859_1))
+        return out.toByteArray()
+    }
+
+    private fun writePdfObjects(file: File, objects: List<ByteArray>) {
+        val out = java.io.ByteArrayOutputStream()
+        fun ascii(s: String) = out.write(s.toByteArray(Charsets.ISO_8859_1))
+        ascii("%PDF-1.4\n")
+        val offsets = objects.mapIndexed { i, body ->
+            out.size().also {
+                ascii("${i + 1} 0 obj\n")
+                out.write(body)
+                ascii("\nendobj\n")
+            }
+        }
+        val xref = out.size()
+        ascii("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")
+        offsets.forEach { ascii("%010d 00000 n \n".format(it)) }
+        ascii("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+        file.writeBytes(out.toByteArray())
+    }
+
+    /** Hand-written 4-page PDF for PBI 6.8: (a) RGB JPEG copy, (b) JPEG+SMask, (c) /Rotate 90, (d) Form XObject. */
+    private fun writePicturesPdf(file: File): PicturesPdfSpec {
+        val jpegA = solidJpeg(120, 90, Color.rgb(210, 50, 40))
+        val jpegB = solidJpeg(100, 80, Color.rgb(20, 60, 220))
+        val jpegC = solidJpeg(160, 80, Color.rgb(30, 180, 50))
+        val jpegD = solidJpeg(130, 95, Color.rgb(180, 140, 20))
+        val smaskB = ByteArray(100 * 80) { idx -> if (idx % 100 < 50) 0 else 255.toByte() }
+
+        val c1 = "BT /F1 1 Tf 11 0 0 11 50 720 Tm (Teks atas halaman satu) Tj ET\n" +
+            "q 120 0 0 90 50 560 cm /ImA Do Q\n" +
+            "BT /F1 1 Tf 11 0 0 11 50 480 Tm (Teks bawah halaman satu) Tj ET\n"
+        val c2 = "BT /F1 1 Tf 11 0 0 11 50 720 Tm (Teks halaman dua) Tj ET\n" +
+            "q 100 0 0 80 50 580 cm /ImB Do Q\n"
+        val c3 = "BT /F1 1 Tf 11 0 0 11 50 750 Tm (Teks halaman tiga) Tj ET\n" +
+            "q 240 0 0 120 50 580 cm /ImC Do Q\n"
+        val formContent = "q 130 0 0 95 0 0 cm /ImD Do Q\n"
+        val c4 = "BT /F1 1 Tf 11 0 0 11 50 720 Tm (Teks atas form) Tj ET\n" +
+            "q 1 0 0 1 50 500 cm /Fm1 Do Q\n" +
+            "BT /F1 1 Tf 11 0 0 11 50 420 Tm (Teks bawah form) Tj ET\n"
+
+        // Object numbering: 1 Catalog, 2 Pages, 3 Font, 4..7 Pages, 8..11 Page contents, 12..17 XObjects
+        val objs = listOf(
+            "<< /Type /Catalog /Pages 2 0 R >>".toByteArray(Charsets.ISO_8859_1),
+            "<< /Type /Pages /Kids [4 0 R 5 0 R 6 0 R 7 0 R] /Count 4 >>".toByteArray(Charsets.ISO_8859_1),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".toByteArray(Charsets.ISO_8859_1),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 8 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /ImA 12 0 R >> >> >>".toByteArray(Charsets.ISO_8859_1),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 9 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /ImB 14 0 R >> >> >>".toByteArray(Charsets.ISO_8859_1),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Rotate 90 /Contents 10 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /ImC 15 0 R >> >> >>".toByteArray(Charsets.ISO_8859_1),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 11 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /Fm1 17 0 R >> >> >>".toByteArray(Charsets.ISO_8859_1),
+            pdfStream("", c1.toByteArray(Charsets.ISO_8859_1)),
+            pdfStream("", c2.toByteArray(Charsets.ISO_8859_1)),
+            pdfStream("", c3.toByteArray(Charsets.ISO_8859_1)),
+            pdfStream("", c4.toByteArray(Charsets.ISO_8859_1)),
+            pdfStream("/Type /XObject /Subtype /Image /Width 120 /Height 90 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", jpegA),
+            pdfStream("/Type /XObject /Subtype /Image /Width 100 /Height 80 /ColorSpace /DeviceGray /BitsPerComponent 8", smaskB),
+            pdfStream("/Type /XObject /Subtype /Image /Width 100 /Height 80 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /SMask 13 0 R", jpegB),
+            pdfStream("/Type /XObject /Subtype /Image /Width 160 /Height 80 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", jpegC),
+            pdfStream("/Type /XObject /Subtype /Image /Width 130 /Height 95 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", jpegD),
+            pdfStream("/Type /XObject /Subtype /Form /BBox [0 0 200 150] /Resources << /XObject << /ImD 16 0 R >> >>", formContent.toByteArray(Charsets.ISO_8859_1))
+        )
+        writePdfObjects(file, objs)
+        return PicturesPdfSpec(jpegA, jpegB, jpegD)
+    }
+
+    private fun scanEpubProblem(out: File): String? {
+        java.util.zip.ZipFile(out).use { zip ->
+            val images = mutableListOf<String>()
+            for (e in zip.entries()) {
+                if (e.name.endsWith(".xhtml")) {
+                    try {
+                        zip.getInputStream(e).use { s ->
+                            val p = android.util.Xml.newPullParser().apply { setInput(s, "UTF-8") }
+                            while (p.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) { }
+                        }
+                    } catch (x: Exception) {
+                        return "${e.name} is not well-formed: ${x.message}"
+                    }
+                }
+                if (e.name.startsWith("OEBPS/images/") && !e.isDirectory) {
+                    val bytes = zip.getInputStream(e).readBytes()
+                    if (bytes.isEmpty()) return "${e.name} is empty"
+                    images += e.name.removePrefix("OEBPS/")
+                }
+            }
+            if (images.size != 1) return "expected 1 scan image, got ${images.size}"
+            val ch = zip.getInputStream(zip.getEntry("OEBPS/chapter_1.xhtml")).readBytes().toString(Charsets.UTF_8)
+            if ("<img src=\"${images[0]}\"" !in ch) return "chapter_1.xhtml missing <img src=\"${images[0]}\""
+            val opf = zip.getInputStream(zip.getEntry("OEBPS/content.opf")).readBytes().toString(Charsets.UTF_8)
+            if (images[0] !in opf) return "content.opf missing ${images[0]}"
+        }
+        return null
+    }
+
+    private fun picturesEpubProblem(out: File, spec: PicturesPdfSpec): String? {
+        val markers = listOf(
+            "Teks atas halaman satu", "Teks bawah halaman satu",
+            "Teks halaman dua", "Teks halaman tiga",
+            "Teks atas form", "Teks bawah form"
+        )
+        epubProblem(out, markers)?.let { return it }
+        java.util.zip.ZipFile(out).use { zip ->
+            val imgs = zip.entries().asSequence()
+                .filter { it.name.startsWith("OEBPS/images/") && !it.isDirectory }
+                .associate { it.name.removePrefix("OEBPS/") to zip.getInputStream(it).readBytes() }
+            if (imgs.size != 4) return "expected 4 images, got ${imgs.size}"
+            val ch = zip.getInputStream(zip.getEntry("OEBPS/chapter_1.xhtml")).readBytes().toString(Charsets.UTF_8)
+            val srcs = Regex("<img src=\"([^\"]+)\"").findAll(ch).map { it.groupValues[1] }.toList()
+            if (srcs.size != 4) return "expected 4 <img> tags, got ${srcs.size}"
+
+            val aPos = ch.indexOf("Teks atas halaman satu")
+            val bPos = ch.indexOf("Teks bawah halaman satu")
+            val img1Pos = ch.indexOf(srcs[0])
+            if (!(aPos < img1Pos && img1Pos < bPos)) return "page 1 image out of reading order"
+            if (!imgs.getValue(srcs[0]).contentEquals(spec.jpegA)) return "page 1 JPEG was re-encoded"
+
+            val rawB = imgs.getValue(srcs[1])
+            if (rawB.contentEquals(spec.jpegB)) return "page 2 SMask JPEG was copied raw"
+            val bmpB = BitmapFactory.decodeByteArray(rawB, 0, rawB.size) ?: return "page 2 image failed to decode"
+            try {
+                val left = bmpB.getPixel(bmpB.width / 4, bmpB.height / 2)
+                val right = bmpB.getPixel(3 * bmpB.width / 4, bmpB.height / 2)
+                if (Color.red(left) <= 235 || Color.green(left) <= 235 || Color.blue(left) <= 235) {
+                    return "page 2 masked pixel not white: ${Integer.toHexString(left)}"
+                }
+                if (Color.blue(right) <= 150 || Color.red(right) >= 80) {
+                    return "page 2 unmasked pixel not blue: ${Integer.toHexString(right)}"
+                }
+            } finally {
+                bmpB.recycle()
+            }
+
+            val rawC = imgs.getValue(srcs[2])
+            val bmpC = BitmapFactory.decodeByteArray(rawC, 0, rawC.size) ?: return "page 3 rotated image failed to decode"
+            try {
+                if (bmpC.height <= bmpC.width) return "page 3 /Rotate 90 image not portrait: ${bmpC.width}x${bmpC.height}"
+                val mid = bmpC.getPixel(bmpC.width / 2, bmpC.height / 2)
+                if (Color.green(mid) <= 140 || Color.red(mid) >= 80) {
+                    return "page 3 rotated pixel not green: ${Integer.toHexString(mid)}"
+                }
+            } finally {
+                bmpC.recycle()
+            }
+
+            val dTop = ch.indexOf("Teks atas form")
+            val dBot = ch.indexOf("Teks bawah form")
+            val img4Pos = ch.indexOf(srcs[3])
+            if (!(dTop < img4Pos && img4Pos < dBot)) return "page 4 form image out of reading order"
+            if (!imgs.getValue(srcs[3]).contentEquals(spec.jpegD)) return "page 4 form JPEG was not copied raw"
+        }
+        return null
     }
 
     private fun writeDocx(file: File, body: String, images: List<ByteArray> = emptyList(), prolog: String = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>") {

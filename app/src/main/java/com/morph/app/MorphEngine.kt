@@ -1500,10 +1500,10 @@ object MorphEngine {
                 } ?: throw IOException(strings.engineErrReadInput)
                 if (inputExt == "pdf") PdfReader(file) else DocxReader(file)
             }
-            // A DOCX reader stays open until the EPUB is written: its pictures are copied straight from the ZIP
+            // Readers stay open until the EPUB is written so pictures stream straight from the source
             reader.use {
                 val book = when (reader) {
-                    is PdfReader -> reader.read { job?.ensureActive() }
+                    is PdfReader -> reader.read(withPictures = targetExt == "epub") { job?.ensureActive() }
                     is DocxReader -> reader.read { job?.ensureActive() }
                     else -> {
                         // shortcut: whole Markdown file in memory, like TXT -> EPUB; fine for notes and books

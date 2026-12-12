@@ -1,6 +1,7 @@
 package com.morph.app.core
 
 import com.morph.app.core.DocText.appendText
+import kotlin.math.abs
 
 /*
  * Copyright (C) 2026 Rizki Fauzi
@@ -8,13 +9,13 @@ import com.morph.app.core.DocText.appendText
  */
 
 /**
- * PBI 6.6: turns the characters PDFium reports per page into a DocBook with heuristics (no page
- * model, no OCR). Pass 1 ([addPage]) reduces each page to text lines and drops the char array;
- * pass 2 ([build]) looks at the whole document: running heads, body size, headings, paragraphs,
- * lists. Pure JVM, so it is unit-tested with synthetic pages.
+ * PBI 6.6 / 6.8: turns the characters and pictures PDFium reports per page into a DocBook with
+ * heuristics (no OCR). Pass 1 ([addPage]) reduces each page to text lines and kept pictures;
+ * pass 2 ([build]) looks at the whole document: running heads, repeated logos, body size,
+ * headings, paragraphs, lists, and picture placement. Pure JVM, so it is unit-tested.
  *
- * shortcut: multi-column pages rely on PDFium's text order; there are no images, tables, links or
- * footnotes. Upgrade when real books show columns read across or tables flattened.
+ * shortcut: multi-column pages rely on PDFium's text order; there are no tables, links or
+ * footnotes yet. Upgrade when real books show columns read across or tables flattened.
  */
 class PdfLayout {
 
@@ -23,17 +24,30 @@ class PdfLayout {
         val size: Float, val allBold: Boolean
     )
 
-    private class Page(val height: Float, var lines: List<Line>)
+    private class Page(val height: Float, var lines: List<Line>, var pictures: List<PdfPicture>)
 
     private sealed interface Item {
-        class Head(val level: Int, val content: List<DocInline>, val mergeKey: Int) : Item
+        class Head(
+            val level: Int,
+            val content: List<DocInline>,
+            val mergeKey: Int,
+            val x0: Float,
+            val x1: Float,
+            val y0: Float,
+            val y1: Float
+        ) : Item
         class Body(val line: Line) : Item
+        class Pic(val pic: PdfPicture) : Item
     }
 
     private val pages = ArrayList<Page>()
 
+    /** Populated after [build]: distinct pictures referenced by the book, in reading order. */
+    var pictures: List<PdfPicture> = emptyList()
+        private set
+
     /** [chars]: pageWidth, pageHeight, then 7 floats per char (see Pdfium.pageChars). */
-    fun addPage(chars: FloatArray) {
+    fun addPage(chars: FloatArray, pictures: List<PdfPicture> = emptyList()) {
         val lines = ArrayList<Line>()
         var runs = ArrayList<DocInline>()
         val sizes = HashMap<Float, Int>()
@@ -86,20 +100,24 @@ class PdfLayout {
             i += 7
         }
         flush()
-        pages += Page(chars.getOrElse(1) { 0f }, lines)
+        pages += Page(chars.getOrElse(1) { 0f }, lines, pictures)
     }
 
     fun build(): DocBook {
         dropRunningText()
+        dropRepeatedPictures()
         val all = pages.flatMap { it.lines }
-        if (all.isEmpty()) return DocBook(emptyList())
+        if (all.isEmpty() && pages.all { it.pictures.isEmpty() }) {
+            pictures = emptyList()
+            return DocBook(emptyList())
+        }
 
         val bodySize = commonSize(all)
         val headSizes = all.filter { isSizeHeading(it, bodySize) }.map { Math.round(it.size) }.distinct().sortedDescending()
         val sizeLevels = minOf(headSizes.size, 3)
         val boldLevel = minOf(sizeLevels + 1, 4)
 
-        // Pass 2a: each page's lines as headings (equal-size neighbours merged) and body lines
+        // Pass 2a: each page's lines as headings (equal-size neighbours merged) and body lines, then place pictures
         val perPage = pages.map { page ->
             val items = ArrayList<Item>()
             page.lines.forEachIndexed { n, line ->
@@ -109,16 +127,26 @@ class PdfLayout {
                         val key = Math.round(line.size)
                         val level = minOf(headSizes.indexOf(key) + 1, 3)
                         if (prev is Item.Head && prev.mergeKey == key) {
-                            items[items.size - 1] = Item.Head(level, prev.content + DocInline.Text(" ") + line.content, key)
+                            items[items.size - 1] = Item.Head(
+                                level,
+                                prev.content + DocInline.Text(" ") + line.content,
+                                key,
+                                minOf(prev.x0, line.x0),
+                                maxOf(prev.x1, line.x1),
+                                minOf(prev.y0, line.y0),
+                                maxOf(prev.y1, line.y1)
+                            )
                         } else {
-                            items += Item.Head(level, line.content, key)
+                            items += Item.Head(level, line.content, key, line.x0, line.x1, line.y0, line.y1)
                         }
                     }
-                    isBoldHeading(line, page.lines.getOrNull(n + 1), bodySize) -> items += Item.Head(boldLevel, line.content, -1)
+                    isBoldHeading(line, page.lines.getOrNull(n + 1), bodySize) -> {
+                        items += Item.Head(boldLevel, line.content, -1, line.x0, line.x1, line.y0, line.y1)
+                    }
                     else -> items += Item.Body(line)
                 }
             }
-            items
+            placePictures(items, page.pictures)
         }
 
         // Typical distance between two body lines of one paragraph
@@ -130,10 +158,22 @@ class PdfLayout {
         val medianStep = steps.sorted().getOrNull((steps.size - 1) / 2)
 
         val blocks = ArrayList<DocBlock>()
+        val emittedPics = ArrayList<PdfPicture>()
+        val pendingPics = ArrayList<PdfPicture>()
         var open: Open? = null
+
+        fun emitPic(pic: PdfPicture) {
+            emittedPics += pic
+            blocks += DocBlock.Paragraph(listOf(DocInline.Picture(pic.href, "")))
+        }
+
         fun close() {
             open?.let { blocks += it.toBlock() }
             open = null
+            if (pendingPics.isNotEmpty()) {
+                pendingPics.forEach(::emitPic)
+                pendingPics.clear()
+            }
         }
 
         for (items in perPage) {
@@ -142,43 +182,119 @@ class PdfLayout {
             val leftEdge = bodies.minOfOrNull { it.x0 } ?: 0f
             var prev: Line? = null
             for (item in items) {
-                if (item is Item.Head) {
-                    close(); prev = null
-                    blocks += DocBlock.Heading(item.level, item.content.map {
-                        if (it is DocInline.Text) it.copy(style = it.style and DocStyle.BOLD.inv()) else it
-                    })
-                    continue
-                }
-                val line = (item as Item.Body).line
-                val marker = listMarker.find(line.text)
-                val current = open
-                val continues = current != null && marker == null && !startsParagraph(
-                    prev, line, current, medianStep, rightEdge, leftEdge
-                )
-                if (continues) {
-                    current.append(line)
-                } else {
-                    close()
-                    open = if (marker != null) {
-                        Open(true, marker.groupValues[1].first().isLetterOrDigit(), line, marker.value.length)
-                    } else {
-                        Open(false, false, line, 0)
+                when (item) {
+                    is Item.Pic -> {
+                        if (open != null) pendingPics += item.pic else emitPic(item.pic)
+                    }
+                    is Item.Head -> {
+                        close(); prev = null
+                        blocks += DocBlock.Heading(item.level, item.content.map {
+                            if (it is DocInline.Text) it.copy(style = it.style and DocStyle.BOLD.inv()) else it
+                        })
+                    }
+                    is Item.Body -> {
+                        val line = item.line
+                        val marker = listMarker.find(line.text)
+                        val current = open
+                        val continues = current != null && marker == null && !startsParagraph(
+                            prev, line, current, medianStep, rightEdge, leftEdge, pendingPics.isNotEmpty()
+                        )
+                        if (continues) {
+                            current.append(line)
+                        } else {
+                            close()
+                            open = if (marker != null) {
+                                Open(true, marker.groupValues[1].first().isLetterOrDigit(), line, marker.value.length)
+                            } else {
+                                Open(false, false, line, 0)
+                            }
+                        }
+                        prev = line
                     }
                 }
-                prev = line
             }
         }
         close()
+        pictures = emittedPics.distinctBy { it.href }
         return DocBook(blocks)
     }
 
-    private fun startsParagraph(prev: Line?, cur: Line, open: Open, medianStep: Float?, rightEdge: Float, leftEdge: Float): Boolean {
+    private fun placePictures(textItems: List<Item>, pagePictures: List<PdfPicture>): List<Item> {
+        if (pagePictures.isEmpty()) return textItems
+        if (textItems.isEmpty()) {
+            return pagePictures.sortedWith(compareByDescending<PdfPicture> { it.box.top }.thenBy { it.box.left })
+                .map { Item.Pic(it) }
+        }
+        val slots = Array(textItems.size + 1) { ArrayList<PdfPicture>() }
+        val sorted = pagePictures.sortedWith(compareByDescending<PdfPicture> { it.box.top }.thenBy { it.box.left })
+        for (p in sorted) {
+            val pCy = (p.box.bottom + p.box.top) / 2f
+            var slot = -1
+            for (k in textItems.indices.reversed()) {
+                val t = textItems[k]
+                if (overlapsX(p.box, t) && centerY(t) >= pCy) {
+                    slot = k + 1
+                    break
+                }
+            }
+            if (slot < 0) {
+                for (k in textItems.indices) {
+                    val t = textItems[k]
+                    if (overlapsX(p.box, t) && centerY(t) < pCy) {
+                        slot = k
+                        break
+                    }
+                }
+            }
+            if (slot < 0) {
+                slot = textItems.indexOfFirst { centerY(it) < pCy }.let { if (it < 0) textItems.size else it }
+            }
+            slots[slot] += p
+        }
+        val out = ArrayList<Item>(textItems.size + pagePictures.size)
+        for (k in textItems.indices) {
+            slots[k].forEach { out += Item.Pic(it) }
+            out += textItems[k]
+        }
+        slots[textItems.size].forEach { out += Item.Pic(it) }
+        return out
+    }
+
+    private fun overlapsX(box: PdfBox, item: Item): Boolean {
+        val (ix0, ix1) = when (item) {
+            is Item.Head -> item.x0 to item.x1
+            is Item.Body -> item.line.x0 to item.line.x1
+            is Item.Pic -> item.pic.box.left to item.pic.box.right
+        }
+        return minOf(box.right, ix1) > maxOf(box.left, ix0)
+    }
+
+    private fun centerY(item: Item): Float = when (item) {
+        is Item.Head -> (item.y0 + item.y1) / 2f
+        is Item.Body -> (item.line.y0 + item.line.y1) / 2f
+        is Item.Pic -> (item.pic.box.bottom + item.pic.box.top) / 2f
+    }
+
+    private fun startsParagraph(
+        prev: Line?,
+        cur: Line,
+        open: Open,
+        medianStep: Float?,
+        rightEdge: Float,
+        leftEdge: Float,
+        afterPendingPic: Boolean
+    ): Boolean {
         if (prev == null) {
             // First line of a page (or after a heading): only an unfinished paragraph runs on
             return open.list || open.text.endsWithSentenceEnd() || !cur.text.first().isLowerCase()
         }
-        if (medianStep != null && prev.y0 - cur.y0 > 1.4f * medianStep) return true
-        if (!open.list && cur.x0 - prev.x0 > cur.size && prev.x0 - leftEdge <= cur.size) return true
+        val indent = !open.list && cur.x0 - prev.x0 > cur.size && prev.x0 - leftEdge <= cur.size
+        if (afterPendingPic) {
+            return open.list || open.text.endsWithSentenceEnd() || !cur.text.first().isLowerCase() || indent
+        }
+        val step = medianStep ?: (cur.size * 1.3f)
+        if (prev.y0 - cur.y0 > 1.4f * step) return true
+        if (indent) return true
         return prev.x1 < rightEdge - 3 * cur.size && prev.text.endsWithSentenceEnd()
     }
 
@@ -193,6 +309,39 @@ class PdfLayout {
         }
         for (page in pages) page.lines = page.lines.filter {
             !(inBand(it, page) && (bandKeys[key(it.text)] ?: 0) >= 3 && !isSizeHeading(it, commonSize))
+        }
+    }
+
+    /** Logos repeated in the top/bottom band (>=3 pages) or at the same place (>=3 pages and >=half of pages). */
+    private fun dropRepeatedPictures() {
+        val bandPages = HashMap<Long, MutableSet<Int>>()
+        val byHash = HashMap<Long, MutableList<Pair<Int, PdfPicture>>>()
+        pages.forEachIndexed { pageIdx, page ->
+            for (pic in page.pictures) {
+                val cy = (pic.box.bottom + pic.box.top) / 2f
+                if (page.height > 0f && (cy > page.height * 0.92f || cy < page.height * 0.08f)) {
+                    bandPages.getOrPut(pic.hash) { HashSet() } += pageIdx
+                }
+                byHash.getOrPut(pic.hash) { ArrayList() } += pageIdx to pic
+            }
+        }
+        pages.forEachIndexed { pageIdx, page ->
+            page.pictures = page.pictures.filter { pic ->
+                val cy = (pic.box.bottom + pic.box.top) / 2f
+                val cx = (pic.box.left + pic.box.right) / 2f
+                val inBand = page.height > 0f && (cy > page.height * 0.92f || cy < page.height * 0.08f)
+                if (inBand && (bandPages[pic.hash]?.size ?: 0) >= 3) return@filter false
+                val samePlacePages = byHash[pic.hash]?.asSequence()
+                    ?.filter { (_, other) ->
+                        val ocx = (other.box.left + other.box.right) / 2f
+                        val ocy = (other.box.bottom + other.box.top) / 2f
+                        abs(cx - ocx) <= 4f && abs(cy - ocy) <= 4f
+                    }
+                    ?.map { it.first }
+                    ?.distinct()
+                    ?.count() ?: 0
+                !(samePlacePages >= 3 && samePlacePages * 2 >= pages.size)
+            }
         }
     }
 
