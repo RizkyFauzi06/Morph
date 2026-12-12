@@ -441,7 +441,14 @@ fun SettingsScreen(
                                     Toast.makeText(context, strings.upToDateToast, Toast.LENGTH_SHORT).show()
                                 }
                                 is com.morph.app.core.UpdateCheckResult.Error -> {
-                                    Toast.makeText(context, strings.checkUpdatesFailedToast, Toast.LENGTH_SHORT).show()
+                                    val msg = when (res.reason) {
+                                        com.morph.app.core.UpdateErrorReason.OFFLINE -> strings.checkUpdatesOfflineToast
+                                        com.morph.app.core.UpdateErrorReason.TIMEOUT -> strings.checkUpdatesTimeoutToast
+                                        com.morph.app.core.UpdateErrorReason.RATE_LIMITED -> strings.checkUpdatesRateLimitedToast
+                                        com.morph.app.core.UpdateErrorReason.SERVER,
+                                        com.morph.app.core.UpdateErrorReason.NETWORK -> strings.checkUpdatesFailedToast
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }

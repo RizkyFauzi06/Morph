@@ -180,17 +180,20 @@ fun HomeScreen(
     }
 
     // --- UPDATE NOTICE ---
-    var availableRelease by remember { mutableStateOf<com.morph.app.core.ReleaseInfo?>(null) }
+    val availableReleaseState by com.morph.app.core.UpdateChecker.availableRelease.collectAsState()
     var showUpdateDialog by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (prefs.autoCheckUpdates) {
-            val result = com.morph.app.core.UpdateChecker.checkForUpdates(context)
-            if (result is com.morph.app.core.UpdateCheckResult.UpdateAvailable &&
-                result.release.tagName != prefs.dismissedUpdateTag
-            ) {
-                availableRelease = result.release
-            }
+            com.morph.app.core.UpdateChecker.autoCheckOnce(context)
         }
+    }
+    val availableRelease = availableReleaseState?.takeIf { release ->
+        prefs.autoCheckUpdates &&
+            release.tagName != prefs.dismissedUpdateTag &&
+            com.morph.app.core.UpdateChecker.isNewerVersion(
+                remoteTag = release.tagName,
+                currentVersion = com.morph.app.BuildConfig.VERSION_NAME
+            )
     }
 
     val engineError = engineState as? MorphEngine.ConvertState.Error
@@ -284,7 +287,7 @@ fun HomeScreen(
                 ) {
                     TextButton(onClick = {
                         prefs.dismissedUpdateTag = release.tagName
-                        availableRelease = null
+                        com.morph.app.core.UpdateChecker.dismissUpdate(release.tagName)
                     }) {
                         Text(strings.btnLater, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
@@ -456,14 +459,14 @@ fun HomeScreen(
 
         if (showUpdateDialog && availableRelease != null) {
             AppUpdateDialog(
-                release = availableRelease!!,
+                release = availableRelease,
                 strings = strings,
                 onDismiss = { showUpdateDialog = false },
                 onDownloadClick = {
                     showUpdateDialog = false
                     val intent = android.content.Intent(
                         android.content.Intent.ACTION_VIEW,
-                        availableRelease!!.htmlUrl.toUri()
+                        availableRelease.htmlUrl.toUri()
                     )
                     context.startActivity(intent)
                 }
@@ -802,7 +805,7 @@ fun AppUpdateDialog(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${release.tagName} · ${release.title}",
+                    text = listOf(release.tagName, release.title).distinct().joinToString(" · "),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )

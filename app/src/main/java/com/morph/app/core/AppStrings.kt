@@ -369,6 +369,9 @@ interface Strings {
     val checkUpdatesSubtitle: String
     val upToDateToast: String
     val checkUpdatesFailedToast: String
+    val checkUpdatesOfflineToast: String
+    val checkUpdatesTimeoutToast: String
+    val checkUpdatesRateLimitedToast: String
 }
 
 object IndonesianStrings : Strings {
@@ -711,6 +714,9 @@ object IndonesianStrings : Strings {
     override val checkUpdatesSubtitle = "Cek rilis terbaru di GitHub"
     override val upToDateToast = "Anda sudah menggunakan versi terbaru."
     override val checkUpdatesFailedToast = "Gagal memeriksa pembaruan (periksa koneksi)."
+    override val checkUpdatesOfflineToast = "Tidak ada koneksi internet (Wi-Fi dan data seluler nonaktif)."
+    override val checkUpdatesTimeoutToast = "Koneksi ke GitHub habis waktu. Coba lagi."
+    override val checkUpdatesRateLimitedToast = "Batas permintaan GitHub tercapai. Coba lagi nanti."
 }
 
 object EnglishStrings : Strings {
@@ -1053,6 +1059,9 @@ object EnglishStrings : Strings {
     override val checkUpdatesSubtitle = "Check latest release on GitHub"
     override val upToDateToast = "You are using the latest version."
     override val checkUpdatesFailedToast = "Unable to check updates (check your connection)."
+    override val checkUpdatesOfflineToast = "No internet connection (Wi-Fi and mobile data are off)."
+    override val checkUpdatesTimeoutToast = "Connection to GitHub timed out. Try again."
+    override val checkUpdatesRateLimitedToast = "GitHub rate limit reached. Try again later."
 }
 
 val LocalAppStrings = staticCompositionLocalOf<Strings> { IndonesianStrings }
