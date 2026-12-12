@@ -1154,23 +1154,34 @@ object MorphEngine {
         originalFileName: String,
         qualityPreset: Int = 0,
         outputBaseName: String? = null, // PBI 6.1: name the user typed, without extension
+        onResultDetail: (String) -> Unit = {},
+        maxPartBytes: Long = MAX_PDF_PART_BYTES,
         onProgress: (String, Int) -> Unit
     ): String = writeImagesToPdf(
         context, inputUris,
         OutputManager.outputNameFor(originalFileName, outputBaseName),
-        qualityPreset, onProgress
+        qualityPreset, onResultDetail, maxPartBytes, onProgress
     )
 
-    /** [outputName] is the input name or the one the user typed (OutputManager.outputNameFor). */
+    /** Under the 10 GB a PDF can index (JpegPdfWriter.close), with room for one more huge photo. */
+    private const val MAX_PDF_PART_BYTES = 9_500_000_000L
+
+    /**
+     * [outputName] is the input name or the one the user typed (OutputManager.outputNameFor).
+     * A result over [maxPartBytes] continues in a new PDF ("name_part1", "name_part2"); returns the first one.
+     */
     private suspend fun writeImagesToPdf(
         context: Context,
         inputUris: List<Uri>,
         outputName: String,
         qualityPreset: Int = 0,
+        onResultDetail: (String) -> Unit = {},
+        maxPartBytes: Long = MAX_PDF_PART_BYTES,
         onProgress: (String, Int) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val strings = AppStrings.get()
         val tempOutput = OutputManager.createTempFile(context, "img_merge_pdf", "pdf")
+        val saved = ArrayList<String>() // the PDF, or its parts
         activeJob = coroutineContext[Job] // so cancelCurrentConversion() can stop a merge too
         // JPEG pages via JpegPdfWriter, not PdfDocument: Skia stores bitmaps as raw Flate pixels, which
         // made 30 photos (2.9 MB) a 13.5 MB PDF on a Redmi 15. Page size stays 1 px = 1 pt as before.
@@ -1182,52 +1193,57 @@ object MorphEngine {
 
         try {
             val total = inputUris.size
-            FileOutputStream(tempOutput).buffered().use { out ->
-                JpegPdfWriter(out).use { writer ->
-                    for ((index, uri) in inputUris.withIndex()) {
-                        currentCoroutineContext().ensureActive()
-                        val percent = ((index.toFloat() / total) * 85).toInt() + 5
-                        updateProgress("pdf", strings.engineBuildingPdfPage(index + 1, total), percent, onProgress)
+            var done = 0
+            var percent = 5
+            while (done < total) {
+                FileOutputStream(tempOutput).buffered().use { out ->
+                    JpegPdfWriter(out).use { writer ->
+                        while (done < total && (writer.pageCount == 0 || writer.bytesWritten < maxPartBytes)) {
+                            currentCoroutineContext().ensureActive()
+                            percent = ((done.toFloat() / total) * 85).toInt() + 5
+                            val uri = inputUris[done++]
+                            updateProgress("pdf", strings.engineBuildingPdfPage(done, total), percent, onProgress)
 
-                        // High keeps the original JPEG bytes (no decode: flat RAM, no quality loss, 5,000 photos fit);
-                        // Medium/Low and non-JPEG inputs still decode and re-encode.
-                        val info = if (qualityPreset == 0) {
-                            (context.contentResolver.openInputStream(uri) ?: throw IOException(strings.engineErrReadInput))
-                                .use { readJpegInfo(it) }
-                        } else null
-                        if (info != null) {
-                            val orientation = runCatching {
-                                context.contentResolver.openInputStream(uri)?.use {
-                                    ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-                                }
-                            }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
-                            (context.contentResolver.openInputStream(uri) ?: throw IOException(strings.engineErrReadInput))
-                                .use { writer.addJpegPage(it, info, orientation) }
-                            continue
+                            // High keeps the original JPEG bytes (no decode: flat RAM, no quality loss, 5,000 photos fit);
+                            // Medium/Low and non-JPEG inputs still decode and re-encode.
+                            val info = if (qualityPreset == 0) {
+                                (context.contentResolver.openInputStream(uri) ?: throw IOException(strings.engineErrReadInput))
+                                    .use { readJpegInfo(it) }
+                            } else null
+                            if (info != null) {
+                                val orientation = runCatching {
+                                    context.contentResolver.openInputStream(uri)?.use {
+                                        ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                                    }
+                                }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+                                (context.contentResolver.openInputStream(uri) ?: throw IOException(strings.engineErrReadInput))
+                                    .use { writer.addJpegPage(it, info, orientation) }
+                                continue
+                            }
+
+                            val bitmap = opaqueOnWhite(decodeBitmap(context, uri))
+                            val jpeg = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, it) }.toByteArray()
+                            writer.addPage(jpeg, bitmap.width, bitmap.height, bitmap.width.toFloat(), bitmap.height.toFloat())
+                            bitmap.recycle()
                         }
-
-                        val bitmap = opaqueOnWhite(decodeBitmap(context, uri))
-                        val jpeg = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, it) }.toByteArray()
-                        writer.addPage(jpeg, bitmap.width, bitmap.height, bitmap.width.toFloat(), bitmap.height.toFloat())
-                        bitmap.recycle()
                     }
-                    updateProgress("pdf", strings.engineSavingPdfDoc, 95, onProgress)
                 }
+                // Each part is saved (and its temp file freed) before the next one starts
+                updateProgress("pdf", strings.engineSavingPdfDoc, if (done < total) percent else 95, onProgress)
+                val name = if (saved.isEmpty() && done == total) outputName else OutputManager.partName(outputName, saved.size + 1)
+                saved += OutputManager.finalizeOutput(context, tempOutput, name, "pdf", sourceName = outputName)
+                    ?: throw IOException(strings.engineErrSaveMergedPdf)
             }
 
-            val finalPath = OutputManager.finalizeOutput(context, tempOutput, outputName, "pdf")
-            OutputManager.cleanTempFiles(tempOutput)
-
-            if (finalPath != null) {
-                withContext(Dispatchers.Main) {
-                    currentStatus.value = ConvertState.Success
-                }
-                finalPath
-            } else {
-                throw IOException(strings.engineErrSaveMergedPdf)
+            if (saved.size > 1) onResultDetail(strings.pdfSplitResult(saved.size))
+            withContext(Dispatchers.Main) {
+                currentStatus.value = ConvertState.Success
             }
+            saved.first()
         } catch (e: Exception) {
             OutputManager.cleanTempFiles(tempOutput)
+            // Cancelled or failed: no half album left behind
+            saved.forEach { path -> resolveOutputFile(context, path)?.let { OutputManager.deleteOutputFile(context, it) } }
             withContext(Dispatchers.Main) {
                 val errMsg = strings.engineErrMergePdf(e.message ?: "")
                 currentStatus.value = ConvertState.Error(errMsg, inputUris.firstOrNull(), "pdf")

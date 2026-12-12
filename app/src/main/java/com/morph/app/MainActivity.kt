@@ -50,6 +50,8 @@ import com.morph.app.core.JobStatus
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.morph.app.core.MorphOutputFile
@@ -128,17 +130,19 @@ class MainActivity : ComponentActivity() {
     private var refreshJob: Job? = null
 
     /**
-     * Opens the converter sheet once the files' name, type and size are read. That costs two
-     * provider queries per file (about 1 s for 40 photos), so it runs off the main thread.
+     * Opens the converter sheet once the files' name, type and size are read. Every file costs
+     * calls to its provider, so this runs off the main thread, 8 files at a time.
      */
     private fun showSheetFor(uris: List<Uri>, mimeFor: (Uri, String) -> String) {
         selectionJob?.cancel()
         selectionJob = lifecycleScope.launch {
-            selectedFilesForConversion = withContext(Dispatchers.IO) {
+            selectedFilesForConversion = withContext(Dispatchers.IO.limitedParallelism(8)) {
                 uris.map { uri ->
-                    val name = getFileNameFromUri(this@MainActivity, uri)
-                    SelectedFileItem(uri, name, mimeFor(uri, name), getFileSizeFromUri(this@MainActivity, uri))
-                }
+                    async {
+                        val (name, size) = getFileNameAndSizeFromUri(this@MainActivity, uri)
+                        SelectedFileItem(uri, name, mimeFor(uri, name), size)
+                    }
+                }.awaitAll()
             }
             showBottomSheet = true
         }
@@ -555,21 +559,29 @@ class MainActivity : ComponentActivity() {
  * "converted" into public Downloads. Real senders use content URIs (FileProvider, MediaStore).
  */
 fun isSharedContentUri(uri: Uri): Boolean = uri.scheme.equals(android.content.ContentResolver.SCHEME_CONTENT, ignoreCase = true)
-fun getFileNameFromUri(context: Context, uri: Uri): String {
+fun getFileNameFromUri(context: Context, uri: Uri): String = getFileNameAndSizeFromUri(context, uri).first
+
+fun getFileSizeFromUri(context: Context, uri: Uri): Long = getFileNameAndSizeFromUri(context, uri).second
+
+/** Name (with an extension whenever one can be found) and size in bytes (0 = unknown), in one provider query. */
+fun getFileNameAndSizeFromUri(context: Context, uri: Uri): Pair<String, Long> {
     var name: String? = null
+    var size = 0L
     try {
-        val cursor = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        cursor?.use { c ->
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst()) {
                 val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (nameIdx != -1) name = c.getString(nameIdx)
+                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx != -1) size = c.getLong(sizeIdx)
             }
         }
     } catch (_: Exception) {}
     val base = name ?: uri.lastPathSegment?.substringAfterLast('/') ?: "File"
+    if (base.substringAfterLast('.', "").isNotEmpty()) return base to size
     // The engine routes by extension: "IMG-2026" shared without ".jpg" would fall to FFmpeg and fail
     val mime = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
-    return withExtensionFromMime(base, mime)
+    return withExtensionFromMime(base, mime) to size
 }
 
 /** Appends the MIME type's extension when [name] has none (e.g. "IMG-2026" + image/jpeg -> "IMG-2026.jpg"). */
@@ -577,20 +589,6 @@ fun withExtensionFromMime(name: String, mimeType: String?): String {
     if (name.substringAfterLast('.', "").isNotEmpty() || mimeType.isNullOrBlank()) return name
     val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType.lowercase())
     return if (ext.isNullOrBlank()) name else "${name.trimEnd('.')}.$ext"
-}
-
-fun getFileSizeFromUri(context: Context, uri: Uri): Long {
-    var size = 0L
-    try {
-        val cursor = context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
-        cursor?.use { c ->
-            if (c.moveToFirst()) {
-                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                if (sizeIdx != -1) size = c.getLong(sizeIdx)
-            }
-        }
-    } catch (_: Exception) {}
-    return size
 }
 
 fun checkNotifPermission(context: Context): Boolean {

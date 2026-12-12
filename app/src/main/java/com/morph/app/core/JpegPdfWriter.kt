@@ -1,6 +1,5 @@
 package com.morph.app.core
 
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.InputStream
 import java.io.OutputStream
@@ -18,11 +17,7 @@ import java.util.Locale
  * Flate, so a "compressed" PDF built that way is often larger than the original. Embedding the
  * JPEG bytes as-is keeps the JPEG compression. Pure JVM, streams page by page (low memory).
  */
-class JpegPdfWriter internal constructor(
-    output: OutputStream,
-    private val xrefStreamAfter: Long = 9_900_000_000L // test seam; classic xref offsets have 10 digits
-) : Closeable {
-
+class JpegPdfWriter(output: OutputStream) : Closeable {
 
     private val out = CountingOutputStream(output)
     private val offsets = mutableMapOf<Int, Long>()
@@ -118,44 +113,28 @@ class JpegPdfWriter internal constructor(
 
     val pageCount: Int get() = pageIds.size
 
+    /** Size so far: start a new PDF before it reaches 10 GB (see [close]). */
+    val bytesWritten: Long get() = out.count
+
     override fun close() {
         if (closed) return
         closed = true
-        val useXrefStream = out.count > xrefStreamAfter
+        // Offsets in the xref table have 10 digits. An xref stream has room for more, but PDFium cuts its
+        // offsets to 32 bits and then scans the whole file to open it (7.5 min for 12 GB on a Redmi 15).
+        check(out.count < 10_000_000_000L) { "PDF over 10 GB" }
         beginObject(1)
-        out.writeAscii(
-            if (useXrefStream) "<< /Type /Catalog /Pages 2 0 R /Version /1.5 >>\nendobj\n"
-            else "<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
-        )
+        out.writeAscii("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
         beginObject(2)
         out.writeAscii("<< /Type /Pages /Kids [${pageIds.joinToString(" ") { "$it 0 R" }}] /Count ${pageIds.size} >>\nendobj\n")
 
-        if (useXrefStream) {
-            val xrefId = nextId++
-            val size = nextId
-            val xrefOffset = out.count
-            offsets[xrefId] = xrefOffset
-            val body = ByteArrayOutputStream(size * 11)
-            body.write(0); repeat(8) { body.write(0) }; body.write(0xFF); body.write(0xFF)
-            for (id in 1 until size) {
-                body.write(1)
-                val off = offsets.getValue(id)
-                for (shift in 56 downTo 0 step 8) body.write((off ushr shift).toInt() and 0xFF)
-                body.write(0); body.write(0)
-            }
-            out.writeAscii("$xrefId 0 obj\n<< /Type /XRef /Size $size /W [1 8 2] /Root 1 0 R /Length ${body.size()} >>\nstream\n")
-            out.write(body.toByteArray())
-            out.writeAscii("\nendstream\nendobj\nstartxref\n$xrefOffset\n%%EOF\n")
-        } else {
-            val xrefOffset = out.count
-            val size = nextId
-            val sb = StringBuilder("xref\n0 $size\n0000000000 65535 f \n")
-            for (id in 1 until size) {
-                sb.append(String.format(Locale.US, "%010d 00000 n \n", offsets.getValue(id)))
-            }
-            sb.append("trailer\n<< /Size $size /Root 1 0 R >>\nstartxref\n$xrefOffset\n%%EOF\n")
-            out.writeAscii(sb.toString())
+        val xrefOffset = out.count
+        val size = nextId
+        val sb = StringBuilder("xref\n0 $size\n0000000000 65535 f \n")
+        for (id in 1 until size) {
+            sb.append(String.format(Locale.US, "%010d 00000 n \n", offsets.getValue(id)))
         }
+        sb.append("trailer\n<< /Size $size /Root 1 0 R >>\nstartxref\n$xrefOffset\n%%EOF\n")
+        out.writeAscii(sb.toString())
         out.close()
     }
 

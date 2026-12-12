@@ -1,6 +1,7 @@
 package com.morph.app
 
 import com.morph.app.core.JpegPdfWriter
+import com.morph.app.core.OutputManager
 import com.morph.app.core.JpegInfo
 import com.morph.app.core.orientationMatrix
 import com.morph.app.core.readJpegInfo
@@ -91,9 +92,9 @@ class JpegPdfWriterTest {
         assertEquals(orientationMatrix(1, w, h).toList(), orientationMatrix(99, w, h).toList())
     }
 
-    private fun pdfOf(orientation: Int, w: Int, h: Int, xrefStreamAfter: Long = Long.MAX_VALUE): String {
+    private fun pdfOf(orientation: Int, w: Int, h: Int): String {
         val bos = ByteArrayOutputStream()
-        JpegPdfWriter(bos, xrefStreamAfter).use { wr ->
+        JpegPdfWriter(bos).use { wr ->
             val data = jpeg(w, h)
             wr.addJpegPage(ByteArrayInputStream(data), readJpegInfo(ByteArrayInputStream(data))!!, orientation)
             wr.addJpegPage(ByteArrayInputStream(data), readJpegInfo(ByteArrayInputStream(data))!!, 1)
@@ -123,29 +124,20 @@ class JpegPdfWriterTest {
         assertTrue(pdf.contains("/Width 20000 /Height 1000"))
     }
 
-    @Test fun xrefStreamModeIsSelfConsistent() {
-        val bytes = ByteArrayOutputStream().also { bos ->
-            JpegPdfWriter(bos, 0L).use { wr ->
-                val data = jpeg(40, 30)
-                wr.addJpegPage(ByteArrayInputStream(data), readJpegInfo(ByteArrayInputStream(data))!!, 1)
-            }
-        }.toByteArray()
-        val pdf = bytes.toString(Charsets.ISO_8859_1)
-        assertTrue(pdf.contains("/Type /XRef") && pdf.contains("/W [1 8 2]") && pdf.contains("/Version /1.5"))
-        assertTrue(!pdf.contains("\nxref\n") && !pdf.contains("trailer"))
-        val sx = Regex("startxref\n(\\d+)").find(pdf)!!.groupValues[1].toInt()
-        val xid = Regex("^(\\d+) 0 obj\n<< /Type /XRef /Size (\\d+)").find(pdf.substring(sx))!!
-        val size = xid.groupValues[2].toInt()
-        val dataStart = pdf.indexOf("stream\n", sx) + 7
-        for (id in 0 until size) {
-            val p = dataStart + id * 11
-            val type = bytes[p].toInt()
-            if (id == 0) { assertEquals(0, type); continue }
-            assertEquals(1, type)
-            var off = 0L
-            for (k in 1..8) off = (off shl 8) or (bytes[p + k].toLong() and 0xFF)
-            assertTrue("object $id", pdf.startsWith("$id 0 obj", off.toInt()))
+    /** The merge starts a new PDF on this number, so it must be the real size of the file so far. */
+    @Test fun bytesWrittenMatchesTheOutput() {
+        val bos = ByteArrayOutputStream()
+        JpegPdfWriter(bos).use { wr ->
+            val data = jpeg(40, 30)
+            wr.addJpegPage(ByteArrayInputStream(data), readJpegInfo(ByteArrayInputStream(data))!!, 1)
+            wr.addPage(data, 40, 30, 40f, 30f)
+            assertEquals(bos.size().toLong(), wr.bytesWritten)
         }
-        assertEquals(xid.groupValues[1].toInt(), size - 1)
+    }
+
+    @Test fun partNamesKeepBaseAndExtension() {
+        assertEquals("album_part2.jpg", OutputManager.partName("album.jpg", 2))
+        assertEquals("v1.2_part1.file", OutputManager.partName("v1.2.file", 1))
+        assertEquals("IMG_part1", OutputManager.partName("IMG", 1))
     }
 }

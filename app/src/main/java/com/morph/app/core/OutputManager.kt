@@ -143,6 +143,9 @@ object OutputManager {
         }
     }
 
+    /** Name of part [part] when one result is saved as several files: "album.jpg" -> "album_part2.jpg". */
+    internal fun partName(fileName: String, part: Int): String = appendSuffix(fileName, "_part$part")
+
     private fun appendSuffix(fileName: String, suffix: String): String {
         val base = fileName.substringBeforeLast('.', fileName)
         val ext = fileName.substringAfterLast('.', "")

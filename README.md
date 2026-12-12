@@ -128,7 +128,7 @@
       <td><strong>Video Conversion</strong></td>
       <td><code>MP4</code>, <code>MKV</code>, <code>MOV</code>, <code>WEBM</code>, <code>AVI</code>, <code>FLV</code>, <code>WMV</code>, <code>3GP</code>, <code>M4V</code>, <code>TS</code>, <code>OGV</code></td>
       <td><code>MP4</code>, <code>MKV</code>, <code>MOV</code>, <code>WEBM</code>, <code>AVI</code>, <code>GIF</code></td>
-      <td>Supports <strong>Instant</strong> lossless stream copy when the source codecs fit the target container (otherwise it re-encodes automatically), fast H.264 encoding (hardware when it honours the bitrate, otherwise the built-in x264 engine), optional resolution (1080p/720p/480p) and frame rate (60/30/24 fps; smaller videos are never upscaled), VP8/Opus encoding for WebM (plays on every Android version), and aspect-ratio preserved animated GIF export. A compatible audio track is kept as it is. <em>Compress</em> (same format) is available for MP4, MKV, MOV, WebM and AVI.</td>
+      <td>Supports <strong>Instant</strong> lossless stream copy when the source codecs fit the target container (otherwise it re-encodes automatically), fast H.264 encoding (hardware when it honours the bitrate, otherwise the built-in x264 engine), optional resolution (1080p/720p/480p) and frame rate (60/30/24 fps; smaller videos are never upscaled), VP8/Opus encoding for WebM (plays on every Android version), and aspect-ratio preserved animated GIF export. A compatible audio track is kept as it is. <em>Compress</em> (same format) is available for MP4, MKV, MOV, WebM and AVI. A single video can be trimmed to a start and end time while converting.</td>
     </tr>
     <tr>
       <td><strong>Video to Audio Extraction</strong></td>
@@ -144,9 +144,9 @@
     </tr>
     <tr>
       <td><strong>Image Conversion</strong></td>
-      <td><code>PNG</code>, <code>JPG</code>, <code>JPEG</code>, <code>WEBP</code>, <code>BMP</code>, <code>GIF</code>, <code>HEIC</code>, <code>HEIF</code>, <code>ICO</code></td>
+      <td><code>PNG</code>, <code>JPG</code>, <code>JPEG</code>, <code>WEBP</code>, <code>BMP</code>, <code>GIF</code>, <code>HEIC</code>, <code>HEIF</code>, <code>ICO</code>, <code>DDS</code></td>
       <td><code>PNG</code>, <code>JPG</code>, <code>WEBP</code>, <code>BMP</code>, <code>PDF</code></td>
-      <td>Automatic white canvas compositing when converting transparent images to JPG/BMP. Multiple images can be merged into a single, compact PDF (JPEG pages) or exported separately. GIF uses its first frame; HEIC/HEIF needs Android 9+. TIFF is not supported (Android has no TIFF decoder).</td>
+      <td>Automatic white canvas compositing when converting transparent images to JPG/BMP. Multiple images can be merged into a single PDF or exported separately. At High quality the original JPEGs go into the PDF untouched, so albums of thousands of photos merge quickly (above 9.5 GB the album continues in a second PDF). DDS textures convert to PNG. GIF uses its first frame; HEIC/HEIF needs Android 9+. TIFF is not supported (Android has no TIFF decoder).</td>
     </tr>
     <tr>
       <td><strong>SVG Conversion</strong></td>
@@ -157,14 +157,14 @@
     <tr>
       <td><strong>PDF Toolkit</strong></td>
       <td><code>PDF</code></td>
-      <td><code>JPG</code>, <code>PNG</code>, <code>PDF</code></td>
-      <td>Render multi-page PDFs into individual high-resolution images (memory-safe on large pages) or compress PDFs, with the actual size result shown when done (e.g. <code>2.4 MB &rarr; 850 KB (-65%)</code>).</td>
+      <td><code>JPG</code>, <code>PNG</code>, <code>PDF</code>, <code>EPUB</code>, <code>TXT</code></td>
+      <td>Render multi-page PDFs into individual high-resolution images (memory-safe on large pages) or compress PDFs, with the actual size result shown when done (e.g. <code>2.4 MB &rarr; 850 KB (-65%)</code>). PDFs with real text also become EPUB or TXT: headings turn into chapters, and page numbers and running heads are dropped. Scanned PDFs have no text to read (no OCR), and pictures and tables are not carried over.</td>
     </tr>
     <tr>
-      <td><strong>EPUB &hArr; TXT</strong></td>
+      <td><strong>E-books &amp; Documents</strong></td>
+      <td><code>DOCX</code>, <code>MD</code>, <code>TXT</code>, <code>EPUB</code></td>
       <td><code>EPUB</code>, <code>TXT</code></td>
-      <td><code>TXT</code>, <code>EPUB</code></td>
-      <td>Parses the OPF spine to extract clean plain text from EPUB books, and builds standard EPUB books from TXT files with automatic chapter detection (<em>Chapter 1</em>, <em>Bab 2</em>, &hellip;) and a table of contents.</td>
+      <td>Turns DOCX and Markdown into EPUB (chapters from headings) or plain text. Parses the OPF spine to extract clean plain text from EPUB books, and builds standard EPUB books from TXT files with automatic chapter detection (<em>Chapter 1</em>, <em>Bab 2</em>, &hellip;) and a table of contents.</td>
     </tr>
   </tbody>
 </table>
@@ -218,7 +218,7 @@ cd Morph
 <h3>1. Convert Directly via Homescreen</h3>
 <ol>
   <li>Open <strong>Morph</strong> and tap <strong>Select File</strong> on the <strong>Homescreen</strong>.</li>
-  <li>Pick one or multiple files from your device (videos, audio, images, web formats like WebP/WebM/SVG, PDFs, or EPUBs).</li>
+  <li>Pick one or multiple files from your device (videos, audio, images, web formats like WebP/WebM/SVG, PDFs, EPUBs, DOCX, or Markdown).</li>
   <li>Choose your <strong>Target Format</strong> and <strong>Quality Preset</strong> (<strong>High</strong>, <strong>Medium</strong>, <strong>Low</strong>, or <strong>Instant</strong> lossless stream copy for compatible media).</li>
   <li><em>(Optional)</em> Toggle <strong>Merge into a single PDF</strong> when selecting multiple images, or pick a <strong>Resolution</strong> and <strong>Frame Rate</strong> when converting video to video.</li>
   <li>Tap <strong>Convert</strong>. Tasks run reliably via <strong>Background Queue &amp; Notifications</strong>, and converted files are saved to your output folder (<code>Downloads/Morph</code> by default).</li>
@@ -292,6 +292,7 @@ cd Morph
     <ul>
       <li><strong>FFmpegKit Full (8.1.7)</strong> — Audio/video processing (License: <strong>GPL-3.0 / LGPL-3.0</strong>).</li>
       <li><strong>x264 (build 165)</strong> — Native NEON H.264 software encoder in <code>libmorph-native.so</code> (License: <strong>GPL-2.0-or-later</strong>).</li>
+      <li><strong>PDFium (chromium/8206)</strong> — Text extraction for PDF to EPUB/TXT (License: <strong>BSD-3-Clause / Apache License 2.0</strong>).</li>
       <li><strong>AndroidSVG (1.4)</strong> by Paul LeBeau — SVG vector graphics rendering (License: <strong>Apache License 2.0</strong>).</li>
       <li><strong>Android Native SDK</strong> — <code>PdfRenderer</code>, a small JPEG-page PDF writer, &amp; <code>java.util.zip</code> for PDF rendering and writing, EPUB parsing, and EPUB building.</li>
     </ul>

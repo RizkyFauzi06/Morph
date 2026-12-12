@@ -40,8 +40,13 @@ class PdfLayout {
         var x0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
         var allBold = true
         var lastSpace = true
+        // Characters of one style are collected and added as one run: a run copy per character is slow
+        val pending = StringBuilder()
+        var pendingStyle = 0
+        fun push() { runs.appendText(pending.toString(), pendingStyle); pending.setLength(0) }
 
         fun flush() {
+            push()
             val content = DocText.trim(runs).map { if (it is DocInline.Text) it.copy(text = resolveSoftHyphens(it.text)) else it }
             val text = DocRenderer.plainInline(content)
             if (sizes.isNotEmpty() && text.isNotEmpty()) {
@@ -63,10 +68,12 @@ class PdfLayout {
                 cp == 2 -> cp = 0xAD // PDFium joins a word wrapped at a hyphen into one line and reports the hyphen as U+0002 (resolved in flush)
                 cp < 32 || cp == 0xA0 -> cp = ' '.code
             }
-            val ch = if (Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else " "
-            val space = ch.isBlank()
+            if (!Character.isValidCodePoint(cp)) cp = ' '.code
+            val space = Character.isWhitespace(cp) || Character.isSpaceChar(cp)
             if (!(space && lastSpace)) {
-                runs.appendText(ch, (if (flags and 1 != 0) DocStyle.BOLD else 0) or (if (flags and 2 != 0) DocStyle.ITALIC else 0))
+                val style = (if (flags and 1 != 0) DocStyle.BOLD else 0) or (if (flags and 2 != 0) DocStyle.ITALIC else 0)
+                if (style != pendingStyle) { push(); pendingStyle = style }
+                pending.appendCodePoint(cp)
                 lastSpace = space
             }
             if (!space) {
@@ -149,7 +156,7 @@ class PdfLayout {
                     prev, line, current, medianStep, rightEdge, leftEdge
                 )
                 if (continues) {
-                    current!!.append(line)
+                    current.append(line)
                 } else {
                     close()
                     open = if (marker != null) {

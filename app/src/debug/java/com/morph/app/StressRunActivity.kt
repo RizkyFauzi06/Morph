@@ -127,6 +127,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         if (wants("special")) specialCases()
         if (wants("trim")) trimCases()
         if (wants("merge")) mergeCases()
+        if (only == "merge5k") merge5kCases()
         if (only == "diag") diagCases()
         if (only == "vp9hw") vp9HardwareCases()
         if (only == "fps") fpsCases()
@@ -343,23 +344,31 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             if (pr.pageCount == 2) null else "pageCount ${pr.pageCount}"
         }
 
-        // xref stream written directly (threshold 0) must still open
-        val small = File(dir, "small.pdf")
+        // Over the size limit the album continues in a second PDF (the real limit is 9.5 GB: see merge5k)
         val t0 = SystemClock.elapsedRealtime()
-        val direct = runCatching {
-            small.outputStream().buffered().use { o ->
-                JpegPdfWriter(o, 0L).use { w ->
-                    repeat(3) {
-                        val info = rotated.inputStream().use { readJpegInfo(it) }!!
-                        rotated.inputStream().use { w.addJpegPage(it, info, 1) }
-                    }
-                }
-            }
-            ParcelFileDescriptor.open(small, ParcelFileDescriptor.MODE_READ_ONLY).use { fd -> PdfRenderer(fd).use { it.pageCount } }
+        val before = outputKeys()
+        var detail = ""
+        val split = runCatching {
+            MorphEngine.mergeImagesToPdf(ctx, List(5) { uriOf(rotated) }, "split.jpg", 0, onResultDetail = { detail = it }, maxPartBytes = rotated.length() * 2) { _, _ -> }
         }
-        record("xref stream, 3 pages", direct.exceptionOrNull()?.let { "FAILED: ${it.message}" }
-            ?: if (direct.getOrNull() == 3) null else "pageCount ${direct.getOrNull()}", SystemClock.elapsedRealtime() - t0, small.length())
-        small.delete()
+        val parts = outputs().filter { it.uri.toString() !in before }.sortedBy { it.name }
+        val pages = parts.map { p -> ctx.contentResolver.openFileDescriptor(p.uri, "r")!!.use { fd -> PdfRenderer(fd).use { it.pageCount } } }
+        record("5 JPGs over the limit -> 3 PDFs", when {
+            split.isFailure -> "FAILED: ${split.exceptionOrNull()?.message}"
+            pages != listOf(2, 2, 1) -> "pages per part $pages"
+            split.getOrNull()?.endsWith(parts[0].name) != true -> "result is ${split.getOrNull()}, not the first part"
+            "3" !in detail -> "detail is \"$detail\""
+            else -> null
+        }, SystemClock.elapsedRealtime() - t0, parts.sumOf { it.size }, parts.joinToString { it.name } + " | $detail")
+        parts.forEach { OutputManager.deleteOutputFile(ctx, it) }
+
+        // A failure after part 1 is saved must not leave that part behind
+        val keys = outputKeys()
+        val broken = runCatching {
+            MorphEngine.mergeImagesToPdf(ctx, List(4) { uriOf(rotated) } + uriOf(File(dir, "missing.jpg")), "split.jpg", 0, maxPartBytes = rotated.length() * 2) { _, _ -> }
+        }
+        val left = outputKeys() - keys
+        record("failed split leaves nothing behind", if (broken.isSuccess) "merge did not fail" else if (left.isNotEmpty()) "left $left" else null, 0, 0, "${broken.exceptionOrNull()?.message}")
 
         // RAM: 100 photos of 4000x3000 must not grow PSS much (no full-resolution bitmap per page)
         val album = File(dir, "album").apply { mkdirs() }
@@ -393,6 +402,178 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             ramRun(1, threshold = false)
         }
         dir.deleteRecursively()
+    }
+
+    /** PBI 6.7: 5,000 photos, ~12 GB (needs ~35 GB free, ~5 min): split into parts that all open fast. Only with --es only merge5k. */
+    private suspend fun merge5kCases() {
+        log("--- merge5k")
+        log("free space start: ${root.usableSpace / 1_048_576} MB")
+
+        val dir = File(root, "merge5k").apply { mkdirs() }
+        val w = 4000
+        val h = 3000
+
+        fun fillTexturedBitmap(bmp: Bitmap, seed: Int) {
+            val stripH = 64
+            val row = IntArray(w * stripH)
+            var state = (seed + 1) * 0x9E3779B9.toInt()
+            var y0 = 0
+            while (y0 < h) {
+                val rows = minOf(stripH, h - y0)
+                var idx = 0
+                for (dy in 0 until rows) {
+                    val y = y0 + dy
+                    val gy = (y * 255) / h
+                    for (x in 0 until w) {
+                        state = state xor (state shl 13)
+                        state = state xor (state ushr 17)
+                        state = state xor (state shl 5)
+                        val n = (state and 0x3F) - 32
+                        val r = (((x * 255) / w) + n).coerceIn(0, 255)
+                        val g = (gy + ((state ushr 6) and 0x3F) - 32).coerceIn(0, 255)
+                        val b = ((((x + y) * 127) / (w + h)) + ((state ushr 12) and 0x3F) - 32).coerceIn(0, 255)
+                        row[idx++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+                bmp.setPixels(row, 0, w, 0, y0, w, rows)
+                y0 += rows
+            }
+        }
+
+        val genStart = SystemClock.elapsedRealtime()
+        val seedDir = File(dir, "seeds").apply { mkdirs() }
+        val probe = File(dir, "probe.jpg")
+        val tmpBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        fillTexturedBitmap(tmpBmp, 0)
+        val bestQ = listOf(70, 74, 78, 82).minByOrNull { q ->
+            probe.delete()
+            probe.outputStream().buffered().use { tmpBmp.compress(Bitmap.CompressFormat.JPEG, q, it) }
+            val sz = probe.length()
+            log("probe q=$q -> $sz B (${sz / 1024} KB)")
+            if (sz * 5000L > 9_950_000_000L) abs(sz - 2_400_000L) else Long.MAX_VALUE
+        } ?: 78
+        probe.delete()
+
+        val seeds = (0 until 10).map { s ->
+            if (s > 0) fillTexturedBitmap(tmpBmp, s)
+            File(seedDir, "seed_$s.jpg").also { f ->
+                f.outputStream().buffered().use { tmpBmp.compress(Bitmap.CompressFormat.JPEG, bestQ, it) }
+            }
+        }
+        tmpBmp.recycle()
+        System.gc()
+        log("generated 10 distinct seeds (q=$bestQ, avg=${seeds.sumOf { it.length() } / seeds.size / 1024} KB) in ${SystemClock.elapsedRealtime() - genStart} ms")
+
+        val album = File(dir, "album").apply { mkdirs() }
+        val buf = ByteArray(1024 * 1024)
+        for (i in 0 until 5000) {
+            val src = seeds[i % seeds.size]
+            val dst = File(album, "p_%04d.jpg".format(i + 1))
+            src.inputStream().use { inp ->
+                dst.outputStream().use { outp ->
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        outp.write(buf, 0, n)
+                    }
+                }
+            }
+            if ((i + 1) % 500 == 0) {
+                log("copied ${i + 1}/5000 (${(SystemClock.elapsedRealtime() - genStart) / 1000} s)")
+            }
+        }
+        seedDir.deleteRecursively()
+        val genMs = SystemClock.elapsedRealtime() - genStart
+        val photos = album.listFiles().orEmpty().sortedBy { it.name }
+        val albumBytes = photos.sumOf { it.length() }
+        log("album: ${photos.size} files, $albumBytes B (${albumBytes / 1_048_576} MB) in $genMs ms (q=$bestQ)")
+        if (photos.size != 5000) {
+            dir.deleteRecursively()
+            return
+        }
+
+        val uris = photos.map(::uriOf)
+        val tempDir = File(ctx.filesDir, "morph_tmp")
+
+        suspend fun runMerge(label: String, list: List<Uri>, preset: Int, pssLimitMb: Long?): List<MorphOutputFile> {
+            val startPss = Debug.getPss()
+            val peakPss = AtomicLong(startPss)
+            val peakTemp = AtomicLong(0L)
+            val minFree = AtomicLong(root.usableSpace)
+            val sampler = CoroutineScope(Dispatchers.Default).launch {
+                while (true) {
+                    peakPss.set(maxOf(peakPss.get(), Debug.getPss()))
+                    peakTemp.set(maxOf(peakTemp.get(), tempDir.listFiles()?.sumOf { it.length() } ?: 0L))
+                    minFree.set(minOf(minFree.get(), root.usableSpace))
+                    delay(200)
+                }
+            }
+            var progressCount = 0
+            var prevPct = -1
+            var monotonic = true
+            var lastPct = 0
+            var lastMsg = ""
+            val before = outputKeys()
+            val t0 = SystemClock.elapsedRealtime()
+            val r = runCatching {
+                MorphEngine.mergeImagesToPdf(ctx, list, "merge5k.jpg", preset) { msg, pct ->
+                    progressCount++
+                    if (pct < prevPct) monotonic = false
+                    prevPct = pct
+                    lastPct = pct
+                    lastMsg = msg
+                }
+            }
+            val ms = SystemClock.elapsedRealtime() - t0
+            peakPss.set(maxOf(peakPss.get(), Debug.getPss()))
+            sampler.cancel()
+
+            val growthMb = (peakPss.get() - startPss) / 1024
+            val created = outputs().filter { it.uri.toString() !in before }.sortedBy { it.name }
+            val outBytes = created.sumOf { it.size }
+            val pages = created.sumOf { f ->
+                runCatching { ctx.contentResolver.openFileDescriptor(f.uri, "r")!!.use { fd -> PdfRenderer(fd).use { it.pageCount } } }.getOrDefault(0)
+            }
+            val problem = when {
+                r.isFailure -> "FAILED: ${r.exceptionOrNull()?.message}"
+                created.size != 2 -> "${created.size} PDFs, expected 2"
+                pages != list.size -> "pageCount $pages, expected ${list.size}"
+                pssLimitMb != null && growthMb > pssLimitMb -> "PSS grew $growthMb MB (> $pssLimitMb MB)"
+                !monotonic -> "progress decreased"
+                else -> null
+            }
+            val note = "parts=${created.map { it.size }} peakPSS=${growthMb}MB temp=${peakTemp.get() / 1_048_576}MB minFree=${minFree.get() / 1_048_576}MB " +
+                "prog=${progressCount}calls(mono=$monotonic,end=${lastPct}%:'$lastMsg')"
+            record(label, problem, ms, outBytes, note)
+            return created
+        }
+
+        for (part in runMerge("5000 x 4000x3000 JPG -> PDF (preset 0)", uris, 0, pssLimitMb = 150)) {
+            val openT0 = SystemClock.elapsedRealtime()
+            var openMs = 0L
+            val renderTimes = mutableListOf<String>()
+            val renderErr = runCatching {
+                ctx.contentResolver.openFileDescriptor(part.uri, "r")!!.use { fd ->
+                    PdfRenderer(fd).use { pr ->
+                        openMs = SystemClock.elapsedRealtime() - openT0
+                        for (idx in listOf(0, pr.pageCount / 2, pr.pageCount - 1)) {
+                            val rt0 = SystemClock.elapsedRealtime()
+                            pr.openPage(idx).use { page ->
+                                val bmp = Bitmap.createBitmap(200, 150, Bitmap.Config.ARGB_8888)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                bmp.recycle()
+                            }
+                            renderTimes += "p${idx + 1}=${SystemClock.elapsedRealtime() - rt0}ms"
+                        }
+                    }
+                }
+            }.exceptionOrNull()?.message ?: if (openMs > 5000) "took $openMs ms to open" else null
+            record("open + render ${part.name}", renderErr, openMs, part.size, "open=${openMs}ms ${renderTimes.joinToString(" ")}")
+            OutputManager.deleteOutputFile(ctx, part)
+        }
+
+        dir.deleteRecursively()
+        log("free space end: ${root.usableSpace / 1_048_576} MB")
     }
 
     private suspend fun documentCases() {
@@ -1089,7 +1270,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
                 try {
                     zip.getInputStream(e).use { s ->
                         val p = android.util.Xml.newPullParser().apply { setInput(s, "UTF-8") }
-                        while (p.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) Unit
+                        while (p.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) { }
                     }
                 } catch (x: Exception) {
                     return "${e.name} is not well-formed: ${x.message}"

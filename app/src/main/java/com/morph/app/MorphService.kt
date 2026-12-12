@@ -174,6 +174,7 @@ class MorphService : Service() {
                             originalFileName = job.originalFileName,
                             qualityPreset = job.qualityPreset,
                             outputBaseName = job.outputBaseName,
+                            onResultDetail = { resultDetail = it },
                             onProgress = { stepMsg, percent ->
                                 ConversionQueueManager.updateJobProgress(job.id, percent, stepMsg)
                             }

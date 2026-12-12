@@ -45,6 +45,7 @@ interface Strings {
 
     // HFX-5 & PBI 5.4
     fun pdfCompressionResult(sizeChange: String): String
+    fun pdfSplitResult(parts: Int): String
     val engineReadingTxt: String
     val engineBuildingEpub: String
     fun engineWritingChapter(done: Int, total: Int): String
@@ -396,6 +397,7 @@ object IndonesianStrings : Strings {
     override fun trimKeptLength(length: String) = "Durasi hasil $length"
     override val trimDisablesInstant = "Memotong video memerlukan encoding ulang agar potongannya tepat, jadi mode Instan diganti ke kualitas Tinggi."
     override fun pdfCompressionResult(sizeChange: String) = "Ukuran PDF: $sizeChange"
+    override fun pdfSplitResult(parts: Int) = "Dibagi menjadi $parts PDF karena ukurannya lebih dari 9,5 GB"
     override val engineReadingTxt = "Membaca file teks..."
     override val engineBuildingEpub = "Menyusun bab EPUB..."
     override fun engineWritingChapter(done: Int, total: Int) = "Menulis bab $done dari $total..."
@@ -737,6 +739,7 @@ object EnglishStrings : Strings {
     override fun trimKeptLength(length: String) = "Result length $length"
     override val trimDisablesInstant = "Trimming needs re-encoding so the cut lands exactly, so Instant mode switches to High quality."
     override fun pdfCompressionResult(sizeChange: String) = "PDF size: $sizeChange"
+    override fun pdfSplitResult(parts: Int) = "Split into $parts PDFs because it is over 9.5 GB"
     override val engineReadingTxt = "Reading text file..."
     override val engineBuildingEpub = "Building EPUB chapters..."
     override fun engineWritingChapter(done: Int, total: Int) = "Writing chapter $done of $total..."
