@@ -8,7 +8,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
@@ -791,6 +793,19 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
         val gambar = File(root, "o_gambar.pdf")
         val gambarSpec = writePicturesPdf(gambar)
         runCase(Case(gambar, "epub", check = { out -> picturesEpubProblem(out, gambarSpec) }))
+
+        val tabel = File(root, "o_tabel.pdf").also { writeTablesPdf(it) }
+        runCase(Case(tabel, "epub", check = { out -> tablesEpubProblem(out) }))
+        runCase(Case(tabel, "txt", check = { out -> tablesTxtProblem(out.readText()) }))
+
+        val tabel610 = File(root, "o_tabel_610.pdf").also { writeTables610Pdf(it) }
+        runCase(Case(tabel610, "epub", check = { out -> tables610EpubProblem(out) }))
+        runCase(Case(tabel610, "txt", check = { out -> tables610TxtProblem(out.readText()) }))
+
+        val diagram = File(root, "o_diagram.pdf").also { writeDiagramPdf(it) }
+        runCase(Case(diagram, "epub", check = { out -> diagramEpubProblem(out) }))
+        runCase(Case(diagram, "txt", check = { out -> diagramTxtProblem(out.readText()) }))
+
         runCase(Case(File(root, "o_rusak.pdf").apply { writeBytes(Random(4).nextBytes(4096)) }, "epub", expectFail = true))
 
         // 300 pages x 40 lines (time is in the PASS line)
@@ -813,7 +828,7 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             try { (0 until Pdfium.pageCount(doc)).sumOf { (Pdfium.pageChars(doc, it)?.size ?: 0) / 7 } } finally { Pdfium.close(doc) }
         }
         record("o_besar.pdf PDFium text only ($chars chars)", if (chars > 0) null else "no chars", SystemClock.elapsedRealtime() - t0, big.length())
-        listOf(book, matrix, scan, gambar, big, File(root, "o_rusak.pdf")).forEach { it.delete() }
+        listOf(book, matrix, scan, gambar, tabel, tabel610, diagram, big, File(root, "o_rusak.pdf")).forEach { it.delete() }
     }
 
     private suspend fun specialCases() {
@@ -1502,6 +1517,234 @@ private class StressRun(private val ctx: Context, private val only: String?, pri
             val img4Pos = ch.indexOf(srcs[3])
             if (!(dTop < img4Pos && img4Pos < dBot)) return "page 4 form image out of reading order"
             if (!imgs.getValue(srcs[3]).contentEquals(spec.jpegD)) return "page 4 form JPEG was not copied raw"
+        }
+        return null
+    }
+
+    private fun writeTablesPdf(file: File) {
+        val doc = PdfDocument()
+        val body = Paint().apply { textSize = 11f; color = Color.BLACK }
+        val bold = Paint().apply { textSize = 11f; color = Color.BLACK; typeface = Typeface.DEFAULT_BOLD }
+        val linePaint = Paint().apply { color = Color.BLACK; strokeWidth = 1f; style = Paint.Style.STROKE }
+        val xs = floatArrayOf(50f, 170f, 290f, 410f)
+        val ys = floatArrayOf(120f, 160f, 200f, 240f)
+
+        fun drawCells(canvas: Canvas, rows: List<List<String>>) {
+            for (r in rows.indices) {
+                val p = if (r == 0) bold else body
+                val y = ys[r] + 25f
+                for (c in rows[r].indices) {
+                    canvas.drawText(rows[r][c], xs[c] + 12f, y, p)
+                }
+            }
+        }
+
+        val p1 = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
+        p1.canvas.drawText("Paragraf pembuka tabel.", 50f, 80f, body)
+        for (y in ys) p1.canvas.drawLine(xs.first(), y, xs.last(), y, linePaint)
+        for (x in xs) p1.canvas.drawLine(x, ys.first(), x, ys.last(), linePaint)
+        drawCells(p1.canvas, listOf(listOf("Kol1", "Kol2", "Kol3"), listOf("a", "b", "c"), listOf("d", "e", "f")))
+        p1.canvas.drawText("Paragraf penutup tabel.", 50f, 280f, body)
+        doc.finishPage(p1)
+
+        val p2 = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 2).create())
+        for (r in 0 until 3) {
+            for (c in 0 until 3) {
+                p2.canvas.drawRect(xs[c], ys[r], xs[c + 1], ys[r + 1], linePaint)
+            }
+        }
+        drawCells(p2.canvas, listOf(listOf("H1", "H2", "H3"), listOf("a", "b", "c"), listOf("x", "y", "z")))
+        doc.finishPage(p2)
+
+        file.outputStream().use { doc.writeTo(it) }
+        doc.close()
+    }
+
+    private fun tablesEpubProblem(out: File): String? {
+        epubProblem(out, listOf("Paragraf pembuka tabel.", "Paragraf penutup tabel.", "Kol1", "d", "f", "H1", "x", "z"))?.let { return it }
+        java.util.zip.ZipFile(out).use { zip ->
+            val xhtml = zip.entries().asSequence()
+                .filter { it.name.endsWith(".xhtml") }
+                .joinToString("\n") { zip.getInputStream(it).readBytes().toString(Charsets.UTF_8) }
+            val tables = Regex("<table>").findAll(xhtml).count()
+            val rows = Regex("<tr>").findAll(xhtml).count()
+            if (tables != 2) return "expected 2 <table>, got $tables"
+            if (rows != 6) return "expected 6 <tr>, got $rows"
+            if ("<td>a</td><td>b</td><td>c</td>" !in xhtml) return "missing a|b|c row in XHTML"
+            if ("<td>d</td><td>e</td><td>f</td>" !in xhtml) return "missing d|e|f row in XHTML"
+            if ("<td>x</td><td>y</td><td>z</td>" !in xhtml) return "missing x|y|z row in XHTML"
+        }
+        return null
+    }
+
+    private fun tablesTxtProblem(t: String): String? {
+        if ("Paragraf pembuka tabel." !in t || "Paragraf penutup tabel." !in t) return "missing surrounding paragraphs"
+        val abcCount = Regex("a \\| b \\| c").findAll(t).count()
+        if (abcCount != 2) return "expected 'a | b | c' twice, got $abcCount"
+        if ("d | e | f" !in t) return "missing 'd | e | f'"
+        if ("x | y | z" !in t) return "missing 'x | y | z'"
+        return null
+    }
+
+    private fun writeTables610Pdf(file: File) {
+        val doc = PdfDocument()
+        val body = Paint().apply { textSize = 11f; color = Color.BLACK }
+        val bold = Paint().apply { textSize = 11f; color = Color.BLACK; typeface = Typeface.DEFAULT_BOLD }
+        val small = Paint().apply { textSize = 9.5f; color = Color.BLACK }
+        val linePaint = Paint().apply { color = Color.BLACK; strokeWidth = 1f; style = Paint.Style.STROKE }
+
+        // Page 1: borderless aligned 4x3 table between intro and outro
+        val p1 = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
+        p1.canvas.drawText("Pengantar tabel tanpa garis.", 50f, 70f, body)
+        val bx = floatArrayOf(50f, 200f, 320f)
+        val borderlessRows = listOf(
+            listOf("Produk", "Stok", "Harga"),
+            listOf("Buku", "10", "50000"),
+            listOf("Pena", "25", "5000"),
+            listOf("Tas", "8", "120000")
+        )
+        borderlessRows.forEachIndexed { r, row ->
+            val p = if (r == 0) bold else body
+            val y = 120f + r * 22f
+            row.forEachIndexed { c, s -> p1.canvas.drawText(s, bx[c], y, p) }
+        }
+        p1.canvas.drawText("Penutup tabel tanpa garis.", 50f, 250f, body)
+        doc.finishPage(p1)
+
+        // Pages 2..4: ruled 3-column table spanning 3 pages with repeated header and page numbers
+        val xs = floatArrayOf(50f, 170f, 290f, 410f)
+        val ys = floatArrayOf(120f, 160f, 200f, 240f, 280f)
+        for (pg in 0 until 3) {
+            val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, pg + 2).create())
+            for (y in ys) page.canvas.drawLine(xs.first(), y, xs.last(), y, linePaint)
+            for (x in xs) page.canvas.drawLine(x, ys.first(), x, ys.last(), linePaint)
+            val rows = listOf(listOf("No", "Nama", "Nilai")) + (1..3).map { k ->
+                val idx = pg * 3 + k
+                listOf("$idx", "r$idx", "${idx * 10}")
+            }
+            rows.forEachIndexed { r, row ->
+                val p = if (r == 0) bold else body
+                val y = ys[r] + 25f
+                row.forEachIndexed { c, s -> page.canvas.drawText(s, xs[c] + 12f, y, p) }
+            }
+            page.canvas.drawText("${pg + 2}", 290f, 815f, body)
+            doc.finishPage(page)
+        }
+
+        // Page 5: two-column prose article
+        val p5 = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 5).create())
+        for (r in 0 until 30) {
+            val y = 80f + r * 16f
+            p5.canvas.drawText("Kolom kiri artikel baris ${r.toString().padStart(2, '0')} panjang sekali.", 40f, y, small)
+            p5.canvas.drawText("Kolom kanan artikel baris ${r.toString().padStart(2, '0')} panjang juga.", 310f, y, small)
+        }
+        p5.canvas.drawText("5", 290f, 815f, body)
+        doc.finishPage(p5)
+
+        file.outputStream().use { doc.writeTo(it) }
+        doc.close()
+    }
+
+    private fun tables610EpubProblem(out: File): String? {
+        val markers = listOf(
+            "Pengantar tabel tanpa garis.", "Penutup tabel tanpa garis.",
+            "Buku", "120000", "r1", "r9",
+            "Kolom kiri artikel baris 00", "Kolom kanan artikel baris 29"
+        )
+        epubProblem(out, markers)?.let { return it }
+        java.util.zip.ZipFile(out).use { zip ->
+            val xhtml = zip.entries().asSequence()
+                .filter { it.name.endsWith(".xhtml") }
+                .joinToString("\n") { zip.getInputStream(it).readBytes().toString(Charsets.UTF_8) }
+            val tableMatches = Regex("<table>(.*?)</table>", RegexOption.DOT_MATCHES_ALL).findAll(xhtml).toList()
+            if (tableMatches.size != 2) return "expected 2 <table>, got ${tableMatches.size}"
+            if ("<td>Buku</td><td>10</td><td>50000</td>" !in tableMatches[0].value) return "borderless row missing"
+            val rows2 = Regex("<tr>").findAll(tableMatches[1].value).count()
+            if (rows2 != 10) return "expected 10 <tr> in merged 3-page table, got $rows2"
+            val hdrCount = Regex("<t[hd]>(?:<b>)?No(?:</b>)?</t[hd]>").findAll(tableMatches[1].value).count()
+            if (hdrCount != 1) return "expected repeated header once, got $hdrCount"
+        }
+        return null
+    }
+
+    private fun tables610TxtProblem(t: String): String? {
+        if ("Buku | 10 | 50000" !in t) return "missing borderless row in TXT"
+        if (Regex("No \\| Nama \\| Nilai").findAll(t).count() != 1) return "repeated header not collapsed in TXT"
+        for (k in 1..9) if ("$k | r$k | ${k * 10}" !in t) return "missing r$k in TXT"
+        if (t.lines().any { "Kolom kiri artikel" in it && "|" in it }) return "two-column prose turned into table"
+        return null
+    }
+
+    private fun writeDiagramPdf(file: File) {
+        val doc = PdfDocument()
+        val body = Paint().apply { textSize = 11f; color = Color.BLACK }
+        val small = Paint().apply { textSize = 9.5f; color = Color.BLACK }
+        val axisPaint = Paint().apply { color = Color.BLACK; strokeWidth = 1.5f; style = Paint.Style.STROKE }
+        fun fillPaint(rgb: Int) = Paint().apply { color = rgb; style = Paint.Style.FILL }
+
+        val page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, 1).create())
+        val c = page.canvas
+        c.drawText("Laporan visual kuartal ini.", 50f, 70f, body)
+
+        // Bar chart: axes + 4 colored filled bars + short axis labels
+        c.drawLine(110f, 120f, 110f, 270f, axisPaint)
+        c.drawLine(110f, 270f, 350f, 270f, axisPaint)
+        c.drawRect(130f, 210f, 165f, 270f, fillPaint(Color.rgb(45, 114, 210)))
+        c.drawRect(185f, 160f, 220f, 270f, fillPaint(Color.rgb(46, 160, 67)))
+        c.drawRect(240f, 180f, 275f, 270f, fillPaint(Color.rgb(219, 132, 33)))
+        c.drawRect(295f, 140f, 330f, 270f, fillPaint(Color.rgb(207, 60, 60)))
+        c.drawText("100", 84f, 128f, small)
+        c.drawText("50", 90f, 198f, small)
+        c.drawText("0", 95f, 270f, small)
+        c.drawText("Q1", 140f, 283f, small)
+        c.drawText("Q2", 195f, 283f, small)
+        c.drawText("Q3", 250f, 283f, small)
+        c.drawText("Q4", 305f, 283f, small)
+        c.drawText("Gambar 1. Penjualan kuartalan.", 50f, 315f, body)
+
+        // Pie chart: 3 colored filled arc wedges
+        val pie = RectF(140f, 380f, 300f, 540f)
+        c.drawArc(pie, 0f, 150f, true, fillPaint(Color.rgb(45, 114, 210)))
+        c.drawArc(pie, 150f, 120f, true, fillPaint(Color.rgb(46, 160, 67)))
+        c.drawArc(pie, 270f, 90f, true, fillPaint(Color.rgb(219, 132, 33)))
+        c.drawText("Figure 2. Pangsa pasar.", 50f, 575f, body)
+
+        doc.finishPage(page)
+        file.outputStream().use { doc.writeTo(it) }
+        doc.close()
+    }
+
+    private fun diagramEpubProblem(out: File): String? {
+        val markers = listOf("Laporan visual kuartal ini.", "Gambar 1. Penjualan kuartalan.", "Figure 2. Pangsa pasar.")
+        epubProblem(out, markers)?.let { return it }
+        java.util.zip.ZipFile(out).use { zip ->
+            val imgs = zip.entries().asSequence()
+                .filter { it.name.startsWith("OEBPS/images/") && !it.isDirectory }
+                .associate { it.name.removePrefix("OEBPS/") to zip.getInputStream(it).readBytes() }
+            if (imgs.size != 2) return "expected 2 diagram PNGs, got ${imgs.size}"
+            if (imgs.keys.any { !it.endsWith(".png") }) return "diagram image not PNG: ${imgs.keys}"
+            if (imgs.values.any { it.size < 8 || it[0] != 0x89.toByte() || it[1] != 0x50.toByte() }) return "invalid PNG header"
+            val ch = zip.getInputStream(zip.getEntry("OEBPS/chapter_1.xhtml")).readBytes().toString(Charsets.UTF_8)
+            val srcs = Regex("<img src=\"([^\"]+)\"").findAll(ch).map { it.groupValues[1] }.toList()
+            if (srcs.size != 2) return "expected 2 <img> tags, got ${srcs.size}"
+            val introPos = ch.indexOf("Laporan visual kuartal ini.")
+            val img1Pos = ch.indexOf(srcs[0])
+            val cap1Pos = ch.indexOf("Gambar 1. Penjualan kuartalan.")
+            val img2Pos = ch.indexOf(srcs[1])
+            val cap2Pos = ch.indexOf("Figure 2. Pangsa pasar.")
+            if (!(introPos < img1Pos && img1Pos < cap1Pos && cap1Pos < img2Pos && img2Pos < cap2Pos)) {
+                return "diagrams/captions out of order"
+            }
+            for (lbl in listOf("Q1", "Q2", "Q3", "Q4")) {
+                if (lbl in ch) return "axis label $lbl leaked into EPUB XHTML"
+            }
+        }
+        return null
+    }
+
+    private fun diagramTxtProblem(t: String): String? {
+        for (m in listOf("Laporan visual kuartal ini.", "Gambar 1. Penjualan kuartalan.", "Figure 2. Pangsa pasar.", "Q1", "Q2", "Q3", "Q4")) {
+            if (m !in t) return "missing \"$m\" in diagram TXT"
         }
         return null
     }

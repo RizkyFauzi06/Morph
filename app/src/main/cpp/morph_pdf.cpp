@@ -31,6 +31,8 @@ constexpr int PDF_FONT_FORCE_BOLD = 1 << 18;
 constexpr int IMAGE_PNG = 1;
 constexpr int IMAGE_COPY = 2;
 constexpr int IMAGE_JPEG = 3;
+constexpr int RULE = 4;
+constexpr int DRAWING = 5;
 constexpr int MAX_FORM_DEPTH = 5;
 constexpr int MAX_OBJECTS = 20000;
 
@@ -119,9 +121,15 @@ void transformBounds(const FS_MATRIX &m, float l, float b, float r, float t,
     }
 }
 
-template <typename Visitor>
-bool walkImages(FPDF_PAGE page, FPDF_PAGEOBJECT formObj, const FS_MATRIX &formMatrix,
-                int depth, int &records, int &imageIndex, Visitor &&visitor) {
+void transformPoint(const FS_MATRIX &m, float x, float y, float &tx, float &ty) {
+    tx = m.a * x + m.c * y + m.e;
+    ty = m.b * x + m.d * y + m.f;
+}
+
+template <typename ImageVisitor, typename PathVisitor, typename ShadingVisitor>
+bool walkPageObjects(FPDF_PAGE page, FPDF_PAGEOBJECT formObj, const FS_MATRIX &formMatrix,
+                     int depth, int &records, int &imageIndex,
+                     ImageVisitor &&onImage, PathVisitor &&onPath, ShadingVisitor &&onShading) {
     int count = formObj ? FPDFFormObj_CountObjects(formObj) : FPDFPage_CountObjects(page);
     for (int i = 0; i < count && records < MAX_OBJECTS; i++) {
         FPDF_PAGEOBJECT obj = formObj
@@ -133,7 +141,8 @@ bool walkImages(FPDF_PAGE page, FPDF_PAGEOBJECT formObj, const FS_MATRIX &formMa
             if (depth < MAX_FORM_DEPTH) {
                 FS_MATRIX fm = identityMatrix();
                 if (!FPDFPageObj_GetMatrix(obj, &fm)) fm = identityMatrix();
-                if (!walkImages(page, obj, mulMatrix(formMatrix, fm), depth + 1, records, imageIndex, visitor)) {
+                if (!walkPageObjects(page, obj, mulMatrix(formMatrix, fm), depth + 1,
+                                     records, imageIndex, onImage, onPath, onShading)) {
                     return false;
                 }
             }
@@ -141,10 +150,199 @@ bool walkImages(FPDF_PAGE page, FPDF_PAGEOBJECT formObj, const FS_MATRIX &formMa
             float l = 0, b = 0, r = 0, t = 0;
             if (!FPDFPageObj_GetBounds(obj, &l, &b, &r, &t)) continue;
             records++;
-            if (!visitor(obj, formMatrix, imageIndex++, l, b, r, t)) return false;
+            if (!onImage(obj, formMatrix, imageIndex++, l, b, r, t)) return false;
+        } else if (type == FPDF_PAGEOBJ_PATH) {
+            if (!onPath(obj, formMatrix)) return false;
+        } else if (type == FPDF_PAGEOBJ_SHADING) {
+            float l = 0, b = 0, r = 0, t = 0;
+            if (!FPDFPageObj_GetBounds(obj, &l, &b, &r, &t)) continue;
+            if (!onShading(obj, formMatrix, l, b, r, t)) return false;
         }
     }
     return true;
+}
+
+void emitPathObjects(FPDF_PAGEOBJECT obj, const FS_MATRIX &formMatrix,
+                     int &records, std::vector<jdouble> &out) {
+    int fillMode = FPDF_FILLMODE_NONE;
+    FPDF_BOOL stroke = 0;
+    if (!FPDFPath_GetDrawMode(obj, &fillMode, &stroke)) return;
+
+    unsigned int sr = 0, sg = 0, sb = 0, sa = 255;
+    if (stroke && FPDFPageObj_GetStrokeColor(obj, &sr, &sg, &sb, &sa) && sa == 0) stroke = 0;
+    unsigned int fr = 0, fg = 0, fb = 0, fa = 255;
+    if (fillMode != FPDF_FILLMODE_NONE && FPDFPageObj_GetFillColor(obj, &fr, &fg, &fb, &fa) && fa == 0) {
+        fillMode = FPDF_FILLMODE_NONE;
+    }
+    if (!stroke && fillMode == FPDF_FILLMODE_NONE) return;
+
+    const bool fillWhite = (fillMode != FPDF_FILLMODE_NONE && fr >= 250 && fg >= 250 && fb >= 250);
+    const bool fillOnlyWhite = (!stroke && fillWhite);
+
+    FS_MATRIX pm = identityMatrix();
+    if (!FPDFPageObj_GetMatrix(obj, &pm)) pm = identityMatrix();
+    FS_MATRIX total = mulMatrix(formMatrix, pm);
+
+    auto emitRecord = [&](int kind, float l, float b, float r, float t) {
+        if (records >= MAX_OBJECTS) return;
+        records++;
+        out.push_back(static_cast<jdouble>(kind));
+        out.push_back(l);
+        out.push_back(b);
+        out.push_back(r);
+        out.push_back(t);
+        out.push_back(0.0);
+        out.push_back(0.0);
+        out.push_back(0.0);
+    };
+
+    int segCount = FPDFPath_CountSegments(obj);
+    bool emittedFromStroke = false;
+    bool hasCurveOrDiag = false;
+    if (stroke && segCount > 0) {
+        auto checkSeg = [&](float x0, float y0, float x1, float y1) {
+            float dx = std::fabs(x1 - x0);
+            float dy = std::fabs(y1 - y0);
+            if ((dy <= 0.5f && dx >= 8.0f) || (dx <= 0.5f && dy >= 8.0f)) {
+                emitRecord(RULE, std::min(x0, x1), std::min(y0, y1), std::max(x0, x1), std::max(y0, y1));
+                emittedFromStroke = true;
+            } else if (dx > 0.5f && dy > 0.5f) {
+                hasCurveOrDiag = true;
+            }
+        };
+        float curX = 0.f, curY = 0.f, startX = 0.f, startY = 0.f;
+        bool hasCur = false, hasStart = false;
+        for (int s = 0; s < segCount && records < MAX_OBJECTS; s++) {
+            FPDF_PATHSEGMENT seg = FPDFPath_GetPathSegment(obj, s);
+            if (!seg) continue;
+            float rx = 0.f, ry = 0.f;
+            if (!FPDFPathSegment_GetPoint(seg, &rx, &ry)) continue;
+            float sx = 0.f, sy = 0.f;
+            transformPoint(total, rx, ry, sx, sy);
+            int stype = FPDFPathSegment_GetType(seg);
+            if (stype == FPDF_SEGMENT_MOVETO) {
+                curX = startX = sx;
+                curY = startY = sy;
+                hasCur = hasStart = true;
+            } else if (stype == FPDF_SEGMENT_LINETO) {
+                if (hasCur) checkSeg(curX, curY, sx, sy);
+                curX = sx;
+                curY = sy;
+                if (hasStart && FPDFPathSegment_GetClose(seg)) {
+                    checkSeg(curX, curY, startX, startY);
+                    curX = startX;
+                    curY = startY;
+                }
+            } else if (stype == FPDF_SEGMENT_BEZIERTO) {
+                hasCurveOrDiag = true;
+                curX = sx;
+                curY = sy;
+                hasCur = true;
+                if (hasStart && FPDFPathSegment_GetClose(seg)) {
+                    checkSeg(curX, curY, startX, startY);
+                    curX = startX;
+                    curY = startY;
+                }
+            }
+        }
+    }
+
+    if (fillMode != FPDF_FILLMODE_NONE && records < MAX_OBJECTS) {
+        if (segCount > 0) {
+            bool subActive = false;
+            bool subHasCurve = false;
+            bool subHasDiag = false;
+            int subPts = 0;
+            float subMinX = 0.f, subMinY = 0.f, subMaxX = 0.f, subMaxY = 0.f;
+            float subStartX = 0.f, subStartY = 0.f, subCurX = 0.f, subCurY = 0.f;
+            auto flushSub = [&]() {
+                if (subActive && !subHasCurve && subPts >= 2) {
+                    if (std::fabs(subCurX - subStartX) > 0.5f && std::fabs(subCurY - subStartY) > 0.5f) {
+                        subHasDiag = true;
+                        hasCurveOrDiag = true;
+                    }
+                    if (!subHasDiag) {
+                        float w = subMaxX - subMinX;
+                        float h = subMaxY - subMinY;
+                        bool isThinRule = (std::min(w, h) <= 3.0f && std::max(w, h) >= 8.0f);
+                        if (isThinRule) {
+                            if (!emittedFromStroke) emitRecord(RULE, subMinX, subMinY, subMaxX, subMaxY);
+                        } else if (!fillWhite && w >= 3.0f && h >= 3.0f) {
+                            emitRecord(DRAWING, subMinX, subMinY, subMaxX, subMaxY);
+                        }
+                    }
+                }
+                subActive = false;
+            };
+            for (int s = 0; s < segCount && records < MAX_OBJECTS; s++) {
+                FPDF_PATHSEGMENT seg = FPDFPath_GetPathSegment(obj, s);
+                if (!seg) continue;
+                int stype = FPDFPathSegment_GetType(seg);
+                if (stype == FPDF_SEGMENT_BEZIERTO) {
+                    subHasCurve = true;
+                    hasCurveOrDiag = true;
+                    continue;
+                }
+                float rx = 0.f, ry = 0.f;
+                if (!FPDFPathSegment_GetPoint(seg, &rx, &ry)) continue;
+                float sx = 0.f, sy = 0.f;
+                transformPoint(total, rx, ry, sx, sy);
+                if (stype == FPDF_SEGMENT_MOVETO) {
+                    flushSub();
+                    subActive = true;
+                    subHasCurve = false;
+                    subHasDiag = false;
+                    subPts = 1;
+                    subMinX = subMaxX = subStartX = subCurX = sx;
+                    subMinY = subMaxY = subStartY = subCurY = sy;
+                } else if (stype == FPDF_SEGMENT_LINETO && subActive) {
+                    if (std::fabs(sx - subCurX) > 0.5f && std::fabs(sy - subCurY) > 0.5f) {
+                        subHasDiag = true;
+                        hasCurveOrDiag = true;
+                    }
+                    subMinX = std::min(subMinX, sx);
+                    subMaxX = std::max(subMaxX, sx);
+                    subMinY = std::min(subMinY, sy);
+                    subMaxY = std::max(subMaxY, sy);
+                    subCurX = sx;
+                    subCurY = sy;
+                    subPts++;
+                    if (FPDFPathSegment_GetClose(seg)) {
+                        if (std::fabs(subCurX - subStartX) > 0.5f && std::fabs(subCurY - subStartY) > 0.5f) {
+                            subHasDiag = true;
+                            hasCurveOrDiag = true;
+                        }
+                        subCurX = subStartX;
+                        subCurY = subStartY;
+                    }
+                }
+            }
+            flushSub();
+        } else {
+            float l = 0, b = 0, r = 0, t = 0;
+            if (FPDFPageObj_GetBounds(obj, &l, &b, &r, &t)) {
+                float minX, minY, maxX, maxY;
+                transformBounds(formMatrix, l, b, r, t, minX, minY, maxX, maxY);
+                float w = maxX - minX;
+                float h = maxY - minY;
+                bool isThinRule = (std::min(w, h) <= 3.0f && std::max(w, h) >= 8.0f);
+                if (isThinRule) {
+                    if (!emittedFromStroke) emitRecord(RULE, minX, minY, maxX, maxY);
+                } else if (!fillWhite && w >= 3.0f && h >= 3.0f) {
+                    emitRecord(DRAWING, minX, minY, maxX, maxY);
+                }
+            }
+        }
+    }
+
+    if (hasCurveOrDiag && !fillOnlyWhite && records < MAX_OBJECTS) {
+        float l = 0, b = 0, r = 0, t = 0;
+        if (FPDFPageObj_GetBounds(obj, &l, &b, &r, &t)) {
+            float minX, minY, maxX, maxY;
+            transformBounds(formMatrix, l, b, r, t, minX, minY, maxX, maxY);
+            emitRecord(DRAWING, minX, minY, maxX, maxY);
+        }
+    }
 }
 
 bool hasMask(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_PAGEOBJECT obj) {
@@ -287,7 +485,7 @@ Java_com_morph_app_core_Pdfium_pageObjects(JNIEnv *env, jclass, jlong docHandle,
 
     int records = 0;
     int imageIndex = 0;
-    walkImages(page, nullptr, identityMatrix(), 0, records, imageIndex,
+    walkPageObjects(page, nullptr, identityMatrix(), 0, records, imageIndex,
         [&](FPDF_PAGEOBJECT obj, const FS_MATRIX &formMatrix, int, float l, float b, float r, float t) -> bool {
             float minX, minY, maxX, maxY;
             transformBounds(formMatrix, l, b, r, t, minX, minY, maxX, maxY);
@@ -330,6 +528,25 @@ Java_com_morph_app_core_Pdfium_pageObjects(JNIEnv *env, jclass, jlong docHandle,
             out.push_back(static_cast<jdouble>(ph));
             out.push_back(static_cast<jdouble>(hash));
             return true;
+        },
+        [&](FPDF_PAGEOBJECT obj, const FS_MATRIX &formMatrix) -> bool {
+            emitPathObjects(obj, formMatrix, records, out);
+            return true;
+        },
+        [&](FPDF_PAGEOBJECT, const FS_MATRIX &formMatrix, float l, float b, float r, float t) -> bool {
+            if (records >= MAX_OBJECTS) return true;
+            float minX, minY, maxX, maxY;
+            transformBounds(formMatrix, l, b, r, t, minX, minY, maxX, maxY);
+            records++;
+            out.push_back(static_cast<jdouble>(DRAWING));
+            out.push_back(minX);
+            out.push_back(minY);
+            out.push_back(maxX);
+            out.push_back(maxY);
+            out.push_back(0.0);
+            out.push_back(0.0);
+            out.push_back(0.0);
+            return true;
         });
 
     jdoubleArray arr = env->NewDoubleArray(static_cast<jsize>(out.size()));
@@ -346,7 +563,7 @@ Java_com_morph_app_core_Pdfium_jpegBytes(JNIEnv *env, jclass, jlong docHandle, j
     jbyteArray result = nullptr;
     int records = 0;
     int imageIndex = 0;
-    walkImages(page, nullptr, identityMatrix(), 0, records, imageIndex,
+    walkPageObjects(page, nullptr, identityMatrix(), 0, records, imageIndex,
         [&](FPDF_PAGEOBJECT obj, const FS_MATRIX &, int imgIdx, float, float, float, float) -> bool {
             if (imgIdx != targetImage) return true;
             if (FPDFImageObj_GetImageFilterCount(obj) == 1) {
@@ -368,7 +585,9 @@ Java_com_morph_app_core_Pdfium_jpegBytes(JNIEnv *env, jclass, jlong docHandle, j
                 }
             }
             return false;
-        });
+        },
+        [](FPDF_PAGEOBJECT, const FS_MATRIX &) -> bool { return true; },
+        [](FPDF_PAGEOBJECT, const FS_MATRIX &, float, float, float, float) -> bool { return true; });
     return result;
 }
 

@@ -9,13 +9,14 @@ import kotlin.math.abs
  */
 
 /**
- * PBI 6.6 / 6.8: turns the characters and pictures PDFium reports per page into a DocBook with
- * heuristics (no OCR). Pass 1 ([addPage]) reduces each page to text lines and kept pictures;
- * pass 2 ([build]) looks at the whole document: running heads, repeated logos, body size,
- * headings, paragraphs, lists, and picture placement. Pure JVM, so it is unit-tested.
+ * PBI 6.6 / 6.8 / 6.9: turns the characters, pictures and ruled tables PDFium reports per page
+ * into a DocBook with heuristics (no OCR). Pass 1 ([addPage]) reduces each page to text lines,
+ * kept pictures and tables; pass 2 ([build]) looks at the whole document: running heads, repeated
+ * logos, body size, headings, paragraphs, lists, and picture/table placement. Pure JVM, so it is
+ * unit-tested.
  *
- * shortcut: multi-column pages rely on PDFium's text order; there are no tables, links or
- * footnotes yet. Upgrade when real books show columns read across or tables flattened.
+ * shortcut: multi-column pages rely on PDFium's text order; there are no links or footnotes yet.
+ * Upgrade when real books show columns read across.
  */
 class PdfLayout {
 
@@ -24,7 +25,14 @@ class PdfLayout {
         val size: Float, val allBold: Boolean
     )
 
-    private class Page(val height: Float, var lines: List<Line>, var pictures: List<PdfPicture>)
+    private class PlacedTable(val box: PdfBox, val xs: FloatArray, val table: DocBlock.Table)
+
+    private class Page(
+        val height: Float,
+        var lines: List<Line>,
+        var pictures: List<PdfPicture>,
+        val tables: List<PlacedTable>
+    )
 
     private sealed interface Item {
         class Head(
@@ -38,6 +46,7 @@ class PdfLayout {
         ) : Item
         class Body(val line: Line) : Item
         class Pic(val pic: PdfPicture) : Item
+        class Tab(val box: PdfBox, val xs: FloatArray, val table: DocBlock.Table) : Item
     }
 
     private val pages = ArrayList<Page>()
@@ -47,13 +56,128 @@ class PdfLayout {
         private set
 
     /** [chars]: pageWidth, pageHeight, then 7 floats per char (see Pdfium.pageChars). */
-    fun addPage(chars: FloatArray, pictures: List<PdfPicture> = emptyList()) {
+    fun addPage(
+        chars: FloatArray,
+        pictures: List<PdfPicture> = emptyList(),
+        grids: List<PdfGrid> = emptyList()
+    ) {
+        val charCount = maxOf(0, (chars.size - 2) / 7)
+        val tables = ArrayList<PlacedTable>()
+        var skipMask: BooleanArray? = null
+
+        if (charCount > 0) {
+            val crops = if (pictures.any { it.crop }) pictures.filter { it.crop } else emptyList()
+            if (crops.isNotEmpty()) {
+                val mask = BooleanArray(charCount)
+                for (ord in 0 until charCount) {
+                    val i = 2 + ord * 7
+                    val cp = chars[i].toInt()
+                    if (cp == '\n'.code || cp == '\r'.code) continue
+                    val cx = (chars[i + 1] + chars[i + 3]) / 2f
+                    val cy = (chars[i + 2] + chars[i + 4]) / 2f
+                    for (c in crops) {
+                        val b = c.box
+                        if (cx in b.left..b.right && cy in b.bottom..b.top) {
+                            mask[ord] = true
+                            break
+                        }
+                    }
+                }
+                skipMask = mask
+            }
+
+            if (grids.isNotEmpty()) {
+                val mask = skipMask ?: BooleanArray(charCount)
+                acceptGrids(chars, charCount, grids, mask, tables)
+                val alignedGrids = PdfTables.aligned(chars) { ord -> mask[ord] }
+                if (alignedGrids.isNotEmpty()) acceptGrids(chars, charCount, alignedGrids, mask, tables)
+                skipMask = mask
+            } else if (skipMask != null) {
+                val mask = skipMask
+                val alignedGrids = PdfTables.aligned(chars) { ord -> mask[ord] }
+                if (alignedGrids.isNotEmpty()) acceptGrids(chars, charCount, alignedGrids, mask, tables)
+            } else {
+                val alignedGrids = PdfTables.aligned(chars, NO_SKIP)
+                if (alignedGrids.isNotEmpty()) {
+                    val mask = BooleanArray(charCount)
+                    acceptGrids(chars, charCount, alignedGrids, mask, tables)
+                    skipMask = mask
+                }
+            }
+        }
+
+        val lines = extractLines(chars, indices = null, skip = skipMask, splitByPos = false)
+        pages += Page(chars.getOrElse(1) { 0f }, lines, pictures, tables)
+    }
+
+    private fun acceptGrids(
+        chars: FloatArray,
+        charCount: Int,
+        grids: List<PdfGrid>,
+        inAcceptedTable: BooleanArray,
+        tables: MutableList<PlacedTable>
+    ) {
+        val gridCells = Array(grids.size) { g ->
+            val count = (grids[g].xs.size - 1) * (grids[g].ys.size - 1)
+            Array(maxOf(0, count)) { ArrayList<Int>() }
+        }
+        for (ord in 0 until charCount) {
+            if (inAcceptedTable[ord]) continue
+            val i = 2 + ord * 7
+            val cp = chars[i].toInt()
+            if (cp == '\n'.code || cp == '\r'.code) continue
+            val cx = (chars[i + 1] + chars[i + 3]) / 2f
+            val cy = (chars[i + 2] + chars[i + 4]) / 2f
+            for (g in grids.indices) {
+                val cellIdx = grids[g].cellAt(cx, cy)
+                if (cellIdx >= 0) {
+                    gridCells[g][cellIdx] += ord
+                    break
+                }
+            }
+        }
+        for (g in grids.indices) {
+            val grid = grids[g]
+            val cellsForGrid = gridCells[g]
+            val cellContents = cellsForGrid.map { ords ->
+                val cellLines = extractLines(chars, indices = ords, skip = null, splitByPos = true)
+                if (cellLines.isEmpty()) {
+                    emptyList()
+                } else {
+                    val sorted = cellLines.sortedWith(
+                        compareByDescending<Line> { (it.y0 + it.y1) / 2f }.thenBy { it.x0 }
+                    )
+                    val open = Open(false, false, sorted[0], 0)
+                    for (k in 1 until sorted.size) open.append(sorted[k])
+                    open.toContent()
+                }
+            }
+            val table = PdfTables.table(grid, cellContents)
+            if (table != null) {
+                tables += PlacedTable(grid.box, grid.xs, table)
+                for (ords in cellsForGrid) {
+                    for (ord in ords) inAcceptedTable[ord] = true
+                }
+            }
+        }
+    }
+
+    private fun extractLines(
+        chars: FloatArray,
+        indices: List<Int>?,
+        skip: BooleanArray?,
+        splitByPos: Boolean
+    ): List<Line> {
         val lines = ArrayList<Line>()
         var runs = ArrayList<DocInline>()
         val sizes = HashMap<Float, Int>()
         var x0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
         var allBold = true
         var lastSpace = true
+        var hasPrev = false
+        var prevCy = 0f
+        var prevR = 0f
+        var prevSize = 0f
         // Characters of one style are collected and added as one run: a run copy per character is slow
         val pending = StringBuilder()
         var pendingStyle = 0
@@ -69,21 +193,42 @@ class PdfLayout {
             }
             runs = ArrayList(); sizes.clear()
             x0 = Float.MAX_VALUE; x1 = -Float.MAX_VALUE; y0 = Float.MAX_VALUE; y1 = -Float.MAX_VALUE
-            allBold = true; lastSpace = true
+            allBold = true; lastSpace = true; hasPrev = false
         }
 
-        var i = 2
-        while (i + 6 < chars.size) {
+        val count = if (indices != null) indices.size else maxOf(0, (chars.size - 2) / 7)
+        for (pos in 0 until count) {
+            val ord = if (indices != null) indices[pos] else pos
+            if (skip != null && skip[ord]) continue
+            val i = 2 + ord * 7
             var cp = chars[i].toInt()
             val flags = chars[i + 6].toInt()
             when {
-                cp == '\n'.code -> { flush(); i += 7; continue }
-                cp == '\r'.code -> { i += 7; continue }
+                cp == '\n'.code -> { flush(); continue }
+                cp == '\r'.code -> continue
                 cp == 2 -> cp = 0xAD // PDFium joins a word wrapped at a hyphen into one line and reports the hyphen as U+0002 (resolved in flush)
                 cp < 32 || cp == 0xA0 -> cp = ' '.code
             }
             if (!Character.isValidCodePoint(cp)) cp = ' '.code
             val space = Character.isWhitespace(cp) || Character.isSpaceChar(cp)
+
+            val cl = chars[i + 1]
+            val cb = chars[i + 2]
+            val cr = chars[i + 3]
+            val ct = chars[i + 4]
+            val cSize = chars[i + 5]
+            val cy = (cb + ct) / 2f
+
+            if (splitByPos && !space) {
+                if (hasPrev && abs(cy - prevCy) > 0.5f * maxOf(cSize, prevSize)) {
+                    flush()
+                } else if (hasPrev && !lastSpace && cl - prevR > 0.25f * maxOf(cSize, 1f)) {
+                    if (pendingStyle != 0) { push(); pendingStyle = 0 }
+                    pending.append(' ')
+                    lastSpace = true
+                }
+            }
+
             if (!(space && lastSpace)) {
                 val style = (if (flags and 1 != 0) DocStyle.BOLD else 0) or (if (flags and 2 != 0) DocStyle.ITALIC else 0)
                 if (style != pendingStyle) { push(); pendingStyle = style }
@@ -91,23 +236,26 @@ class PdfLayout {
                 lastSpace = space
             }
             if (!space) {
-                x0 = minOf(x0, chars[i + 1]); x1 = maxOf(x1, chars[i + 3])
-                y0 = minOf(y0, chars[i + 2]); y1 = maxOf(y1, chars[i + 4])
-                val size = Math.round(chars[i + 5] * 2) / 2f
+                x0 = minOf(x0, cl); x1 = maxOf(x1, cr)
+                y0 = minOf(y0, cb); y1 = maxOf(y1, ct)
+                val size = Math.round(cSize * 2) / 2f
                 sizes.merge(size, 1, Int::plus)
                 if (flags and 1 == 0) allBold = false
+                prevCy = cy
+                prevR = cr
+                prevSize = cSize
+                hasPrev = true
             }
-            i += 7
         }
         flush()
-        pages += Page(chars.getOrElse(1) { 0f }, lines, pictures)
+        return lines
     }
 
     fun build(): DocBook {
         dropRunningText()
         dropRepeatedPictures()
         val all = pages.flatMap { it.lines }
-        if (all.isEmpty() && pages.all { it.pictures.isEmpty() }) {
+        if (all.isEmpty() && pages.all { it.pictures.isEmpty() && it.tables.isEmpty() }) {
             pictures = emptyList()
             return DocBook(emptyList())
         }
@@ -116,6 +264,18 @@ class PdfLayout {
         val headSizes = all.filter { isSizeHeading(it, bodySize) }.map { Math.round(it.size) }.distinct().sortedDescending()
         val sizeLevels = minOf(headSizes.size, 3)
         val boldLevel = minOf(sizeLevels + 1, 4)
+
+        val bodySteps = ArrayList<Float>()
+        for (page in pages) {
+            for (n in 1 until page.lines.size) {
+                val p = page.lines[n - 1]
+                val c = page.lines[n]
+                if (abs(p.size - bodySize) <= 0.5f && abs(c.size - bodySize) <= 0.5f && p.y0 > c.y0) {
+                    bodySteps += p.y0 - c.y0
+                }
+            }
+        }
+        val lineStep = bodySteps.sorted().getOrNull((bodySteps.size - 1) / 2)
 
         // Pass 2a: each page's lines as headings (equal-size neighbours merged) and body lines, then place pictures
         val perPage = pages.map { page ->
@@ -140,13 +300,34 @@ class PdfLayout {
                             items += Item.Head(level, line.content, key, line.x0, line.x1, line.y0, line.y1)
                         }
                     }
-                    isBoldHeading(line, page.lines.getOrNull(n + 1), bodySize) -> {
+                    isBoldHeading(line, page.lines.getOrNull(n + 1), bodySize, lineStep) -> {
                         items += Item.Head(boldLevel, line.content, -1, line.x0, line.x1, line.y0, line.y1)
                     }
                     else -> items += Item.Body(line)
                 }
             }
-            placePictures(items, page.pictures)
+            val floats = ArrayList<Item>(page.pictures.size + page.tables.size)
+            page.pictures.forEach { floats += Item.Pic(it) }
+            page.tables.forEach { floats += Item.Tab(it.box, it.xs, it.table) }
+            placeFloats(items, floats).toMutableList()
+        }
+
+        var prevItems: MutableList<Item>? = null
+        for (items in perPage) {
+            if (items.isEmpty()) continue
+            val prev = prevItems
+            if (prev != null) {
+                val last = prev.lastOrNull()
+                val first = items.firstOrNull()
+                if (last is Item.Tab && first is Item.Tab) {
+                    val merged = joinTables(last.table, last.xs, first.table, first.xs)
+                    if (merged != null) {
+                        prev[prev.size - 1] = Item.Tab(last.box, last.xs, merged)
+                        items.removeAt(0)
+                    }
+                }
+            }
+            if (items.isNotEmpty()) prevItems = items
         }
 
         // Typical distance between two body lines of one paragraph
@@ -159,20 +340,26 @@ class PdfLayout {
 
         val blocks = ArrayList<DocBlock>()
         val emittedPics = ArrayList<PdfPicture>()
-        val pendingPics = ArrayList<PdfPicture>()
+        val pendingFloats = ArrayList<Item>()
         var open: Open? = null
 
-        fun emitPic(pic: PdfPicture) {
-            emittedPics += pic
-            blocks += DocBlock.Paragraph(listOf(DocInline.Picture(pic.href, "")))
+        fun emitFloat(item: Item) {
+            when (item) {
+                is Item.Pic -> {
+                    emittedPics += item.pic
+                    blocks += DocBlock.Paragraph(listOf(DocInline.Picture(item.pic.href, "")))
+                }
+                is Item.Tab -> blocks += item.table
+                else -> Unit
+            }
         }
 
         fun close() {
             open?.let { blocks += it.toBlock() }
             open = null
-            if (pendingPics.isNotEmpty()) {
-                pendingPics.forEach(::emitPic)
-                pendingPics.clear()
+            if (pendingFloats.isNotEmpty()) {
+                pendingFloats.forEach(::emitFloat)
+                pendingFloats.clear()
             }
         }
 
@@ -183,8 +370,8 @@ class PdfLayout {
             var prev: Line? = null
             for (item in items) {
                 when (item) {
-                    is Item.Pic -> {
-                        if (open != null) pendingPics += item.pic else emitPic(item.pic)
+                    is Item.Pic, is Item.Tab -> {
+                        if (open != null) pendingFloats += item else emitFloat(item)
                     }
                     is Item.Head -> {
                         close(); prev = null
@@ -194,17 +381,27 @@ class PdfLayout {
                     }
                     is Item.Body -> {
                         val line = item.line
-                        val marker = listMarker.find(line.text)
+                        val rawMarker = listMarker.find(line.text)
                         val current = open
+                        val markerNum = rawMarker?.groupValues?.get(1)?.trimEnd('.', ')')?.toIntOrNull()
+                        val marker = if (rawMarker != null && current != null && current.list && markerNum != null) {
+                            val indented = line.x0 - current.firstX0 > line.size
+                            val seqBreak = current.ordered && current.listNumber != null &&
+                                markerNum != current.listNumber + 1 && markerNum != 1 &&
+                                !current.text.endsWithSentenceEnd()
+                            if ((indented && markerNum != 1) || seqBreak) null else rawMarker
+                        } else {
+                            rawMarker
+                        }
                         val continues = current != null && marker == null && !startsParagraph(
-                            prev, line, current, medianStep, rightEdge, leftEdge, pendingPics.isNotEmpty()
+                            prev, line, current, medianStep, rightEdge, leftEdge, pendingFloats.isNotEmpty()
                         )
                         if (continues) {
                             current.append(line)
                         } else {
                             close()
                             open = if (marker != null) {
-                                Open(true, marker.groupValues[1].first().isLetterOrDigit(), line, marker.value.length)
+                                Open(true, marker.groupValues[1].first().isLetterOrDigit(), line, marker.value.length, markerNum)
                             } else {
                                 Open(false, false, line, 0)
                             }
@@ -219,20 +416,26 @@ class PdfLayout {
         return DocBook(blocks)
     }
 
-    private fun placePictures(textItems: List<Item>, pagePictures: List<PdfPicture>): List<Item> {
-        if (pagePictures.isEmpty()) return textItems
-        if (textItems.isEmpty()) {
-            return pagePictures.sortedWith(compareByDescending<PdfPicture> { it.box.top }.thenBy { it.box.left })
-                .map { Item.Pic(it) }
-        }
-        val slots = Array(textItems.size + 1) { ArrayList<PdfPicture>() }
-        val sorted = pagePictures.sortedWith(compareByDescending<PdfPicture> { it.box.top }.thenBy { it.box.left })
-        for (p in sorted) {
-            val pCy = (p.box.bottom + p.box.top) / 2f
+    private fun floatBox(item: Item): PdfBox = when (item) {
+        is Item.Pic -> item.pic.box
+        is Item.Tab -> item.box
+        else -> error("Not a float item")
+    }
+
+    private fun placeFloats(textItems: List<Item>, floats: List<Item>): List<Item> {
+        if (floats.isEmpty()) return textItems
+        val sorted = floats.sortedWith(
+            compareByDescending<Item> { floatBox(it).top }.thenBy { floatBox(it).left }
+        )
+        if (textItems.isEmpty()) return sorted
+        val slots = Array(textItems.size + 1) { ArrayList<Item>() }
+        for (f in sorted) {
+            val box = floatBox(f)
+            val pCy = (box.bottom + box.top) / 2f
             var slot = -1
             for (k in textItems.indices.reversed()) {
                 val t = textItems[k]
-                if (overlapsX(p.box, t) && centerY(t) >= pCy) {
+                if (overlapsX(box, t) && centerY(t) >= pCy) {
                     slot = k + 1
                     break
                 }
@@ -240,7 +443,7 @@ class PdfLayout {
             if (slot < 0) {
                 for (k in textItems.indices) {
                     val t = textItems[k]
-                    if (overlapsX(p.box, t) && centerY(t) < pCy) {
+                    if (overlapsX(box, t) && centerY(t) < pCy) {
                         slot = k
                         break
                     }
@@ -249,14 +452,14 @@ class PdfLayout {
             if (slot < 0) {
                 slot = textItems.indexOfFirst { centerY(it) < pCy }.let { if (it < 0) textItems.size else it }
             }
-            slots[slot] += p
+            slots[slot] += f
         }
-        val out = ArrayList<Item>(textItems.size + pagePictures.size)
+        val out = ArrayList<Item>(textItems.size + floats.size)
         for (k in textItems.indices) {
-            slots[k].forEach { out += Item.Pic(it) }
+            slots[k].forEach { out += it }
             out += textItems[k]
         }
-        slots[textItems.size].forEach { out += Item.Pic(it) }
+        slots[textItems.size].forEach { out += it }
         return out
     }
 
@@ -265,6 +468,7 @@ class PdfLayout {
             is Item.Head -> item.x0 to item.x1
             is Item.Body -> item.line.x0 to item.line.x1
             is Item.Pic -> item.pic.box.left to item.pic.box.right
+            is Item.Tab -> item.box.left to item.box.right
         }
         return minOf(box.right, ix1) > maxOf(box.left, ix0)
     }
@@ -273,6 +477,7 @@ class PdfLayout {
         is Item.Head -> (item.y0 + item.y1) / 2f
         is Item.Body -> (item.line.y0 + item.line.y1) / 2f
         is Item.Pic -> (item.pic.box.bottom + item.pic.box.top) / 2f
+        is Item.Tab -> (item.box.bottom + item.box.top) / 2f
     }
 
     private fun startsParagraph(
@@ -356,11 +561,23 @@ class PdfLayout {
     private fun isSizeHeading(line: Line, bodySize: Float) =
         line.size >= 1.2f * bodySize && line.text.length <= 120 && !line.text.endsWith(",")
 
-    private fun isBoldHeading(line: Line, next: Line?, bodySize: Float) =
-        line.allBold && Math.abs(line.size - bodySize) <= 0.5f && line.text.length <= 80 &&
-            line.text.last() !in ".,;:" && (next == null || !next.allBold)
+    private fun isBoldHeading(line: Line, next: Line?, bodySize: Float, lineStep: Float?): Boolean {
+        if (!line.allBold || abs(line.size - bodySize) > 0.5f || line.text.length > 80 || line.text.last() in ".,;:") {
+            return false
+        }
+        if (next == null || !next.allBold) return true
+        if (lineStep != null && line.y0 - next.y0 > 1.25f * lineStep) return true
+        return subSectionPrefix.containsMatchIn(next.text)
+    }
 
-    private class Open(val list: Boolean, var ordered: Boolean, first: Line, markerLength: Int) {
+    private class Open(
+        val list: Boolean,
+        var ordered: Boolean,
+        first: Line,
+        markerLength: Int,
+        val listNumber: Int? = null
+    ) {
+        val firstX0: Float = first.x0
         val content = ArrayList<DocInline>()
         val sb = StringBuilder()
         val text: String get() = sb.toString()
@@ -408,37 +625,68 @@ class PdfLayout {
             if (sb.endsWith("\u00AD")) sb.setCharAt(sb.length - 1, '-')
         }
 
-        fun toBlock(): DocBlock {
+        fun toContent(): List<DocInline> {
             softToHard()
-            return if (list) DocBlock.ListItem(ordered, 0, content) else DocBlock.Paragraph(content)
+            return content
+        }
+
+        fun toBlock(): DocBlock {
+            val c = toContent()
+            return if (list) DocBlock.ListItem(ordered, 0, c) else DocBlock.Paragraph(c)
         }
     }
 
-    private companion object {
-        val digit = Regex("\\d")
-        val softBetweenLetters = Regex("(\\p{L}+)\u00AD(\\p{L}+)")
+    internal companion object {
+        private val NO_SKIP: (Int) -> Boolean = { false }
+        private val digit = Regex("\\d")
+        private val softBetweenLetters = Regex("(\\p{L}+)\u00AD(\\p{L}+)")
+        private val subSectionPrefix = Regex("^\\d+\\.\\d+\\.?\\s+")
 
         /** Reduplication (anak-anak, sehari-hari): the word after a wrapping hyphen repeats the one before. */
-        fun repeats(fragment: String, word: String) =
+        private fun repeats(fragment: String, word: String) =
             word.isNotEmpty() && (word.startsWith(fragment, true) || fragment.endsWith(word, true))
 
         /**
          * A wrapped word joined mid-line: reduplication keeps its hyphen, any other word is made whole.
          * Runs once per text run: skip the regex (costly matcher on Android) when there is no soft hyphen.
          */
-        fun resolveSoftHyphens(text: String) = if ('\u00AD' !in text) text else softBetweenLetters.replace(text) {
+        private fun resolveSoftHyphens(text: String) = if ('\u00AD' !in text) text else softBetweenLetters.replace(text) {
             val (f, w) = it.destructured
             if (repeats(f, w)) "$f-$w" else f + w
         }
         val listMarker = Regex("^([•◦▪●·–\\-*]|\\d{1,3}[.)]|[A-Za-z]\\))\\s+")
-        val numberText = Regex(
+        private val numberText = Regex(
             "^(?:(?:page|halaman|hal)\\.?\\s*)?(?:\\d+|[ivxlcdm]{1,7})(?:\\s*(?:of|dari|/)\\s*(?:\\d+|[ivxlcdm]{1,7}))?$",
             RegexOption.IGNORE_CASE
         )
 
-        fun isPageNumber(text: String): Boolean =
+        private fun isPageNumber(text: String): Boolean =
             text.length <= 20 && numberText.matches(text.trim { it in "-–—. \t" })
 
-        fun String.endsWithSentenceEnd() = isNotEmpty() && last() in ".!?:\"”’)"
+        private fun String.endsWithSentenceEnd() = isNotEmpty() && last() in ".!?:\"”’)"
+
+        /** Joins two tables across a page break when column count and inner [xs] match within 4 pt. */
+        internal fun joinTables(
+            first: DocBlock.Table,
+            firstXs: FloatArray,
+            next: DocBlock.Table,
+            nextXs: FloatArray
+        ): DocBlock.Table? {
+            if (firstXs.size != nextXs.size || firstXs.size < 3) return null
+            for (k in 1 until firstXs.size - 1) {
+                if (abs(firstXs[k] - nextXs[k]) > 4f) return null
+            }
+            if (next.rows.isEmpty()) return first
+            val sameHeader = first.rows.isNotEmpty() &&
+                first.rows[0].cells.size == next.rows[0].cells.size &&
+                first.rows[0].cells.indices.all { c ->
+                    first.rows[0].cells[c].span == next.rows[0].cells[c].span &&
+                        DocRenderer.plainInline(first.rows[0].cells[c].content).trim() ==
+                        DocRenderer.plainInline(next.rows[0].cells[c].content).trim()
+                }
+            val startRow = if (sameHeader) 1 else 0
+            val tail = next.rows.drop(startRow).map { it.copy(header = false) }
+            return DocBlock.Table(first.rows + tail)
+        }
     }
 }

@@ -7,6 +7,12 @@
     native <methods>;
 }
 
+# --- libmorph-pdf (PDFium): C++ exports Java_com_morph_app_core_Pdfium_<method>, so the class
+# name and the native method names must not change. C++ never calls back into Java.
+-keep class com.morph.app.core.Pdfium {
+    native <methods>;
+}
+
 # --- FFmpegKit: its native code calls FFmpegKitConfig by name (log, statistics, SAF open/close)
 # and fills session, statistics and media-information objects. Keep the whole API instead of
 # chasing every JNI lookup in a prebuilt library.
