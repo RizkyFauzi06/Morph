@@ -27,13 +27,14 @@ android {
         applicationId = "com.morph.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.1.1"
+        versionCode = 5
+        versionName = "1.2.0"
 
         externalNativeBuild {
             cmake {
-                // FFmpegKit ships only arm64-v8a and x86_64; x86_64 (emulators) falls back to libopenh264
-                abiFilters += "arm64-v8a"
+                // x264 / morph-native is arm64-only (x86_64 emulators fall back to libopenh264);
+                // morph-pdf (prebuilt PDFium) builds for both
+                abiFilters += listOf("arm64-v8a", "x86_64")
             }
         }
 

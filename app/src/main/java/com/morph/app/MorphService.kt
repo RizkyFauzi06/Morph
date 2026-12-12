@@ -16,15 +16,24 @@ import android.content.pm.ServiceInfo
 import androidx.core.app.NotificationCompat
 import androidx.core.content.IntentCompat
 import com.morph.app.core.AppStrings
-import com.morph.app.core.ConversionJob
 import com.morph.app.core.ConversionQueueManager
 import com.morph.app.core.JobStatus
+import com.morph.app.core.ProgressDisplay
+import com.morph.app.core.progressDisplayFor
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MorphService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var queueExecutionJob: Job? = null
+
+    // PBI 6.2: the progress notification mirrors the queue StateFlow, the same source as the Home banner
+    private var progressNotificationJob: Job? = null
+    private val notificationLock = Any()
+    private var progressNotificationOpen = false // guarded by notificationLock
     @Volatile private var isCancelled = false
 
     companion object {
@@ -36,6 +45,9 @@ class MorphService : Service() {
         private const val CHANNEL_ID = "Morph_Foreground"
         private const val NOTIFICATION_ID = 143
         private const val SUMMARY_NOTIFICATION_ID = 144
+
+        /** Notification updates faster than this are dropped by Android anyway. */
+        private const val PROGRESS_NOTIFICATION_INTERVAL_MS = 500L
 
         /** The type every tested device accepts; used if the system rejects the preferred one. */
         @SuppressLint("InlinedApi") // compile-time int, only passed on Android 10+
@@ -112,6 +124,7 @@ class MorphService : Service() {
                 progress = 0
             )
             enterForeground(initialNotif)
+            startProgressNotifications()
             processQueue()
         } else {
             stopForegroundAndService()
@@ -150,7 +163,6 @@ class MorphService : Service() {
                 val job = ConversionQueueManager.getNextWaitingJob() ?: break
 
                 ConversionQueueManager.updateJobStatus(job.id, JobStatus.PROCESSING)
-                updateNotificationForJob(job, 0, AppStrings.get().serviceStartingConversion)
 
                 try {
                     var resultDetail: String? = null
@@ -161,11 +173,10 @@ class MorphService : Service() {
                             inputUris = allUris,
                             originalFileName = job.originalFileName,
                             qualityPreset = job.qualityPreset,
+                            outputBaseName = job.outputBaseName,
+                            onResultDetail = { resultDetail = it },
                             onProgress = { stepMsg, percent ->
                                 ConversionQueueManager.updateJobProgress(job.id, percent, stepMsg)
-                                if (!MainActivity.isAppInForeground && !isCancelled) {
-                                    updateNotificationForJob(job, percent, stepMsg)
-                                }
                             }
                         )
                     } else {
@@ -177,13 +188,11 @@ class MorphService : Service() {
                             qualityPreset = job.qualityPreset,
                             onProgress = { stepMsg, percent ->
                                 ConversionQueueManager.updateJobProgress(job.id, percent, stepMsg)
-                                // Smart Notification: hanya update notifikasi di background saat aplikasi aktif
-                                if (!MainActivity.isAppInForeground && !isCancelled) {
-                                    updateNotificationForJob(job, percent, stepMsg)
-                                }
                             },
                             videoResolution = job.videoResolution,
                             videoFps = job.videoFps,
+                            outputBaseName = job.outputBaseName,
+                            trim = job.trim,
                             onResultDetail = { resultDetail = it }
                         )
                     }
@@ -216,25 +225,48 @@ class MorphService : Service() {
         }
     }
 
-    private fun updateNotificationForJob(job: ConversionJob, progress: Int, message: String) {
-        val summary = ConversionQueueManager.getQueueSummary()
-        val total = summary.totalCount
-        val currentIdx = summary.currentJobIndex
-
-        val strings = AppStrings.get()
-        val title = if (total > 1) {
-            strings.notifConvertingBatchTitle(currentIdx, total, job.originalFileName)
-        } else {
-            strings.notifConvertingSingleTitle(job.originalFileName, job.targetFormat)
+    /**
+     * Mirrors the running job into the foreground notification, in or out of the app, at most about
+     * twice a second: Android drops notification updates posted faster than that.
+     */
+    private fun startProgressNotifications() {
+        synchronized(notificationLock) {
+            progressNotificationOpen = true
+            if (progressNotificationJob?.isActive == true) return
+            val manager = getSystemService(NotificationManager::class.java)
+            progressNotificationJob = serviceScope.launch {
+                ConversionQueueManager.queueState
+                    .map { progressDisplayFor(it, AppStrings.get()) }
+                    .distinctUntilChanged()
+                    .conflate()
+                    .collect { display ->
+                        if (display != null) {
+                            val notification = buildProgressNotification(display)
+                            synchronized(notificationLock) {
+                                // Closed while this was being built: never bring the ongoing notification back
+                                if (progressNotificationOpen) manager.notify(NOTIFICATION_ID, notification)
+                            }
+                        }
+                        delay(PROGRESS_NOTIFICATION_INTERVAL_MS)
+                    }
+            }
         }
-
-        val content = "$message ($progress%)"
-        val notification = buildNotification(title, content, true, progress)
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, notification)
     }
 
+    /** After this returns, no progress update can re-post the ongoing notification. */
+    private fun stopProgressNotifications() {
+        synchronized(notificationLock) {
+            progressNotificationOpen = false
+            progressNotificationJob?.cancel()
+            progressNotificationJob = null
+        }
+    }
+
+    private fun buildProgressNotification(display: ProgressDisplay): Notification =
+        buildNotification(display.title, display.fileLine, isProcessing = true, progress = display.percent, detail = display.step)
+
     private fun handleQueueCompleted() {
+        stopProgressNotifications()
         stopForeground(STOP_FOREGROUND_REMOVE)
 
         val summary = ConversionQueueManager.getQueueSummary()
@@ -268,6 +300,7 @@ class MorphService : Service() {
     }
 
     private fun stopForegroundAndService() {
+        stopProgressNotifications()
         stopForeground(STOP_FOREGROUND_REMOVE)
         val manager = getSystemService(NotificationManager::class.java)
         manager.cancel(NOTIFICATION_ID)
@@ -279,7 +312,8 @@ class MorphService : Service() {
         title: String,
         content: String,
         isProcessing: Boolean,
-        progress: Int = 0
+        progress: Int = 0,
+        detail: String? = null // the engine's current step, shown when the notification is expanded
     ): Notification {
         val intent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
@@ -296,12 +330,20 @@ class MorphService : Service() {
             .setContentText(content)
             .setSmallIcon(R.drawable.morph_logo_monochrome)
             .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
+            .setAutoCancel(!isProcessing)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            // Android 12+ may hold a new foreground-service notification back for up to 10 s
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
 
         if (isProcessing) {
             builder.setProgress(100, progress.coerceIn(0, 100), false)
             builder.setOngoing(true)
+            builder.setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            builder.setSubText("${progress.coerceIn(0, 100)}%")
+            if (!detail.isNullOrBlank()) {
+                builder.setStyle(NotificationCompat.BigTextStyle().bigText("$content\n$detail"))
+            }
 
             val cancelIntent = Intent(this, MorphService::class.java).apply {
                 action = ACTION_CANCEL_CONVERSION

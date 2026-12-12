@@ -2,11 +2,13 @@ package com.morph.app.core
 
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.UUID
 import java.util.zip.CRC32
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -21,7 +23,13 @@ import java.util.zip.ZipOutputStream
  */
 object EpubBuilder {
 
-    data class Chapter(val title: String, val paragraphs: List<String>)
+    /** [xhtmlBody] (PBI 6.4): ready body markup, used instead of [paragraphs] and their heading. */
+    data class Chapter(val title: String, val paragraphs: List<String>, val xhtmlBody: String? = null)
+
+    /** A file packed beside the chapters (an image); [write] streams its bytes so big ones never sit in memory. */
+    class Resource(val href: String, val mediaType: String, val write: (OutputStream) -> Unit)
+
+    fun chapterHref(index: Int) = "chapter_${index + 1}.xhtml"
 
     private const val MIMETYPE = "application/epub+zip"
 
@@ -101,7 +109,9 @@ object EpubBuilder {
         language: String,
         output: File,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-        checkCancelled: () -> Unit = {}
+        checkCancelled: () -> Unit = {},
+        resources: List<Resource> = emptyList(),
+        stylesheet: String? = null
     ) {
         require(chapters.isNotEmpty()) { "No chapters" }
         val bookId = "urn:uuid:${UUID.randomUUID()}"
@@ -134,13 +144,28 @@ object EpubBuilder {
 
             chapters.forEachIndexed { i, chapter ->
                 checkCancelled()
-                zip.writeText("OEBPS/chapter_${i + 1}.xhtml", chapterXhtml(chapter))
+                zip.writeText("OEBPS/${chapterHref(i)}", chapterXhtml(chapter, stylesheet != null))
                 onProgress(i + 1, chapters.size)
             }
-
-            val manifest = chapters.indices.joinToString("\n") { i ->
-                """    <item id="chapter_${i + 1}" href="chapter_${i + 1}.xhtml" media-type="application/xhtml+xml"/>"""
+            if (stylesheet != null) zip.writeText("OEBPS/style.css", stylesheet)
+            // Images are already compressed: deflating them again only costs time
+            zip.setLevel(Deflater.NO_COMPRESSION)
+            for (r in resources) {
+                checkCancelled()
+                zip.putNextEntry(ZipEntry("OEBPS/${r.href}"))
+                r.write(zip)
+                zip.closeEntry()
             }
+            zip.setLevel(Deflater.DEFAULT_COMPRESSION)
+
+            val manifest = (
+                chapters.indices.map { i ->
+                    """    <item id="chapter_${i + 1}" href="${chapterHref(i)}" media-type="application/xhtml+xml"/>"""
+                } + listOfNotNull(stylesheet?.let { """    <item id="css" href="style.css" media-type="text/css"/>""" }) +
+                    resources.mapIndexed { i, r ->
+                        """    <item id="res_${i + 1}" href="${escapeXml(r.href)}" media-type="${escapeXml(r.mediaType)}"/>"""
+                    }
+                ).joinToString("\n")
             val spine = chapters.indices.joinToString("\n") { i -> """    <itemref idref="chapter_${i + 1}"/>""" }
             zip.writeText(
                 "OEBPS/content.opf",
@@ -166,7 +191,7 @@ $spine
             val navPoints = chapters.mapIndexed { i, chapter ->
                 """    <navPoint id="navPoint-${i + 1}" playOrder="${i + 1}">
       <navLabel><text>${escapeXml(chapter.title)}</text></navLabel>
-      <content src="chapter_${i + 1}.xhtml"/>
+      <content src="${chapterHref(i)}"/>
     </navPoint>"""
             }.joinToString("\n")
             zip.writeText(
@@ -190,18 +215,18 @@ $navPoints
         }
     }
 
-    private fun chapterXhtml(chapter: Chapter): String {
+    private fun chapterXhtml(chapter: Chapter, linkStylesheet: Boolean): String {
         val title = escapeXml(chapter.title)
-        val body = chapter.paragraphs.joinToString("\n") { p ->
+        val body = chapter.xhtmlBody ?: ("<h2>$title</h2>\n" + chapter.paragraphs.joinToString("\n") { p ->
             // Single line breaks inside a paragraph are kept (poems, lists, dialogue)
             "<p>" + p.lines().joinToString("<br/>") { escapeXml(it.trim()) } + "</p>"
-        }
+        })
+        val css = if (linkStylesheet) """<link rel="stylesheet" type="text/css" href="style.css"/>""" else ""
         return """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml">
-<head><title>$title</title></head>
+<head><title>$title</title>$css</head>
 <body>
-<h2>$title</h2>
 $body
 </body>
 </html>

@@ -23,6 +23,12 @@ Morph incorporates third-party open-source libraries. Their respective copyright
 - **License:** GNU General Public License v2.0 or later (compatible with Morph's GPL-3.0)
 - **Source:** https://code.videolan.org/videolan/x264 (placed in `app/src/main/cpp/third_party/x264` when building)
 
+## 5. PDFium
+- **Version:** chromium/8206, prebuilt without V8 and XFA by [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) (`libpdfium.so` for arm64-v8a and x86_64)
+- **Copyright:** Copyright 2014 The PDFium Authors
+- **License:** BSD 3-Clause and Apache License 2.0. The full texts, including those of the libraries built into PDFium (FreeType, ICU, libjpeg-turbo, OpenJPEG, Little CMS, zlib and others), are in `app/src/main/cpp/pdfium/licenses/`
+- **Source:** https://pdfium.googlesource.com/pdfium/
+
 ---
 
 ### Apache License, Version 2.0 (Summary Notice)

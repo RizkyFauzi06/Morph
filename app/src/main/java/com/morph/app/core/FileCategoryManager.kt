@@ -37,7 +37,7 @@ data class FileCategoryColors(
 object FileCategoryManager {
 
     private val imageExtensions = setOf(
-        "png", "jpg", "jpeg", "webp", "bmp", "gif", "svg", "heic", "heif", "ico", "tiff", "tif"
+        "png", "jpg", "jpeg", "webp", "bmp", "gif", "svg", "heic", "heif", "ico", "tiff", "tif", "dds"
     )
 
     private val videoExtensions = setOf(
@@ -52,7 +52,7 @@ object FileCategoryManager {
     private val ebookExtensions = setOf("epub")
 
     private val documentExtensions = setOf(
-        "txt", "doc", "docx", "ppt", "pptx", "rtf", "odt", "odp"
+        "txt", "doc", "docx", "ppt", "pptx", "rtf", "odt", "odp", "md", "markdown"
     )
 
     private val spreadsheetExtensions = setOf(

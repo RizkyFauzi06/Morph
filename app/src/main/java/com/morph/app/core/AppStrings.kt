@@ -38,13 +38,25 @@ interface Strings {
     val videoFpsTitle: String
     val optionOriginal: String
     val videoOptionsDisableInstant: String
+    val trimTitle: String
+    val trimWholeClip: String
+    fun trimKeptLength(length: String): String
+    val trimDisablesInstant: String
 
     // HFX-5 & PBI 5.4
     fun pdfCompressionResult(sizeChange: String): String
+    fun pdfSplitResult(parts: Int): String
     val engineReadingTxt: String
     val engineBuildingEpub: String
     fun engineWritingChapter(done: Int, total: Int): String
     fun epubChunkTitle(index: Int): String
+    val engineReadingDocument: String
+    val engineErrDocxInvalid: String
+    val engineErrPdfPassword: String
+    val engineErrPdfDamaged: String
+    val engineErrPdfNoText: String
+    val engineErrPdfNoEngine: String
+    val epubNotesTitle: String
     val webUrlNotSupportedToast: String
     val noFilesFromShareToast: String
     val fileNotFoundToast: String
@@ -207,6 +219,18 @@ interface Strings {
     val formatsToLabel: String
     fun processingFile(name: String): String
     val convertOnDeviceNote: String
+    // PBI 6.1: output name & rename
+    val outputNameLabel: String
+    val outputNameHint: String
+    val actionRename: String
+    val renameDialogTitle: String
+    val fileNameLabel: String
+    val btnSave: String
+    val fileNameEmpty: String
+    val fileNameInvalidChars: String
+    fun fileNameTooLong(max: Int): String
+    val renameNameTaken: String
+    val renameFailed: String
     fun btnConvertBatch(count: Int): String
     fun btnMergeAndConvert(count: Int): String
 
@@ -244,9 +268,6 @@ interface Strings {
     val queueFailed: String
     val serviceRunningTitle: String
     val servicePreparingQueue: String
-    val serviceStartingConversion: String
-    fun notifConvertingBatchTitle(curr: Int, total: Int, name: String): String
-    fun notifConvertingSingleTitle(name: String, format: String): String
     val notifActionCancelAll: String
     val notifSuccessTitle: String
     val notifPartialTitle: String
@@ -290,6 +311,7 @@ interface Strings {
     fun instantSkippedRotation(target: String): String
     fun instantSkippedCodec(target: String): String
     val instantSkippedGeneric: String
+    val instantSkippedTrim: String
     fun pdfAlreadyOptimal(size: String): String
     val crossMergePdfTitle: String
     fun crossMergePdfDesc(parts: String, total: Int): String
@@ -307,6 +329,8 @@ interface Strings {
     val engineRenderingSvg: String
     val engineCompressingSvgOut: String
     val engineErrSaveSvg: String
+    val engineReadingTexture: String
+    val engineErrDdsUnsupported: String
     val engineReadingEpub: String
     val engineErrReadEpub: String
     val engineSavingEpubTxt: String
@@ -368,11 +392,23 @@ object IndonesianStrings : Strings {
     override val videoFpsTitle = "Frame Rate"
     override val optionOriginal = "Asli"
     override val videoOptionsDisableInstant = "Mengubah resolusi atau frame rate memerlukan encoding ulang, jadi mode Instan diganti ke kualitas Tinggi."
+    override val trimTitle = "Potong video"
+    override val trimWholeClip = "Seluruh video"
+    override fun trimKeptLength(length: String) = "Durasi hasil $length"
+    override val trimDisablesInstant = "Memotong video memerlukan encoding ulang agar potongannya tepat, jadi mode Instan diganti ke kualitas Tinggi."
     override fun pdfCompressionResult(sizeChange: String) = "Ukuran PDF: $sizeChange"
+    override fun pdfSplitResult(parts: Int) = "Dibagi menjadi $parts PDF karena ukurannya lebih dari 9,5 GB"
     override val engineReadingTxt = "Membaca file teks..."
     override val engineBuildingEpub = "Menyusun bab EPUB..."
     override fun engineWritingChapter(done: Int, total: Int) = "Menulis bab $done dari $total..."
     override fun epubChunkTitle(index: Int) = "Bagian $index"
+    override val engineReadingDocument = "Membaca dokumen..."
+    override val engineErrDocxInvalid = "File DOCX ini rusak, dikunci kata sandi, atau bukan dokumen Word."
+    override val engineErrPdfPassword = "PDF ini dikunci dengan kata sandi. Buka kuncinya dulu, lalu coba lagi."
+    override val engineErrPdfDamaged = "File PDF ini rusak atau bukan dokumen PDF."
+    override val engineErrPdfNoText = "PDF ini tidak berisi teks yang bisa dibaca (kemungkinan hasil scan). Morph belum bisa membaca teks dari gambar."
+    override val engineErrPdfNoEngine = "Pembaca teks PDF tidak tersedia di perangkat ini."
+    override val epubNotesTitle = "Catatan"
     override val webUrlNotSupportedToast = "Morph adalah converter file offline. Format URL atau teks web tidak didukung."
     override val noFilesFromShareToast = "Tidak ada file yang dapat diproses dari Share."
     override val fileNotFoundToast = "File tidak ditemukan"
@@ -449,8 +485,8 @@ object IndonesianStrings : Strings {
     override val toolAudioConvertDesc = "Ubah format audio, termasuk output lossless FLAC/WAV dan mode Instan untuk stream yang kompatibel."
     override val toolSvgTitle = "SVG Conversion"
     override val toolSvgDesc = "Ubah grafik vektor SVG menjadi gambar raster yang dapat dibuka di galeri atau dibagikan."
-    override val toolEpubTitle = "EPUB ⇄ TXT"
-    override val toolEpubDesc = "Ekstrak isi buku EPUB menjadi teks, atau ubah file TXT menjadi EPUB lengkap dengan bab dan daftar isi."
+    override val toolEpubTitle = "E-book & dokumen"
+    override val toolEpubDesc = "Ubah PDF, DOCX, Markdown, atau TXT menjadi EPUB lengkap dengan bab dan daftar isi, atau ambil teksnya saja. Buku EPUB juga bisa diekstrak menjadi teks."
     override val toolImageTitle = "Image Conversion"
     override val toolImageDesc = "Ubah format gambar dengan penanganan transparansi dan pilihan output yang beragam."
     override val toolsOtherWaysTitle = "Cara Lain Menggunakan Morph"
@@ -530,6 +566,17 @@ object IndonesianStrings : Strings {
     override val formatsToLabel = "Ke"
     override fun processingFile(name: String) = "Sedang memproses: $name"
     override val convertOnDeviceNote = "Konversi berjalan di perangkat ini."
+    override val outputNameLabel = "Nama file hasil"
+    override val outputNameHint = "Ubah jika ingin memakai nama lain."
+    override val actionRename = "Ubah nama"
+    override val renameDialogTitle = "Ubah nama file"
+    override val fileNameLabel = "Nama file"
+    override val btnSave = "Simpan"
+    override val fileNameEmpty = "Nama file tidak boleh kosong."
+    override val fileNameInvalidChars = "Nama file tidak boleh berisi \\ / : * ? \" < > |"
+    override fun fileNameTooLong(max: Int) = "Nama file maksimal $max karakter."
+    override val renameNameTaken = "Nama ini sudah dipakai file lain di folder yang sama."
+    override val renameFailed = "Gagal mengubah nama file."
     override fun btnConvertBatch(count: Int) = "Konversi ($count File)"
     override fun btnMergeAndConvert(count: Int) = "Gabung & Konversi ($count File)"
 
@@ -565,11 +612,6 @@ object IndonesianStrings : Strings {
     override val queueFailed = "Konversi Gagal"
     override val serviceRunningTitle = "Morph Berjalan"
     override val servicePreparingQueue = "Menyiapkan antrean konversi..."
-    override val serviceStartingConversion = "Memulai konversi..."
-    override fun notifConvertingBatchTitle(curr: Int, total: Int, name: String) =
-        "Mengonversi ($curr/$total): $name"
-    override fun notifConvertingSingleTitle(name: String, format: String) =
-        "Mengonversi $name → ${format.uppercase()}"
     override val notifActionCancelAll = "Batal Semua"
     override val notifSuccessTitle = "✅ Konversi Selesai"
     override val notifPartialTitle = "⚠️ Konversi Selesai Sebagian"
@@ -614,6 +656,7 @@ object IndonesianStrings : Strings {
     override fun instantSkippedRotation(target: String) = "Mode Instan tidak dipakai: video ini direkam dengan rotasi (misalnya potret), dan $target tidak menyimpan rotasi sehingga hasil salinan akan miring. Video di-encode ulang. Pilih MP4 atau MOV untuk mode Instan."
     override fun instantSkippedCodec(target: String) = "Mode Instan tidak dipakai: codec video atau audio file ini tidak didukung $target, jadi video di-encode ulang."
     override val instantSkippedGeneric = "Mode Instan tidak bisa dipakai untuk file ini, jadi video di-encode ulang."
+    override val instantSkippedTrim = "Mode Instan tidak dipakai: video yang dipotong di-encode ulang agar potongannya tepat."
     override fun pdfAlreadyOptimal(size: String) = "PDF ini sudah optimal ($size) dan tidak bisa diperkecil lagi. File asli tetap dipakai, tidak ada file baru yang disimpan."
     override val crossMergePdfTitle = "Gabungkan semua gambar ke satu PDF"
     override fun crossMergePdfDesc(parts: String, total: Int) = "$parts jadi satu PDF berisi $total halaman, urut sesuai pilihan Anda."
@@ -631,6 +674,8 @@ object IndonesianStrings : Strings {
     override val engineRenderingSvg = "Merender vektor SVG ke kanvas..."
     override val engineCompressingSvgOut = "Mengompresi gambar output..."
     override val engineErrSaveSvg = "Gagal menyimpan gambar SVG"
+    override val engineReadingTexture = "Membaca tekstur DDS..."
+    override val engineErrDdsUnsupported = "Jenis kompresi tekstur DDS ini belum didukung."
     override val engineReadingEpub = "Membaca berkas EPUB..."
     override val engineErrReadEpub = "Tidak dapat membaca berkas EPUB."
     override val engineSavingEpubTxt = "Menyimpan teks hasil ekstraksi..."
@@ -689,11 +734,23 @@ object EnglishStrings : Strings {
     override val videoFpsTitle = "Frame Rate"
     override val optionOriginal = "Original"
     override val videoOptionsDisableInstant = "Changing resolution or frame rate needs re-encoding, so Instant mode switches to High quality."
+    override val trimTitle = "Trim video"
+    override val trimWholeClip = "Whole video"
+    override fun trimKeptLength(length: String) = "Result length $length"
+    override val trimDisablesInstant = "Trimming needs re-encoding so the cut lands exactly, so Instant mode switches to High quality."
     override fun pdfCompressionResult(sizeChange: String) = "PDF size: $sizeChange"
+    override fun pdfSplitResult(parts: Int) = "Split into $parts PDFs because it is over 9.5 GB"
     override val engineReadingTxt = "Reading text file..."
     override val engineBuildingEpub = "Building EPUB chapters..."
     override fun engineWritingChapter(done: Int, total: Int) = "Writing chapter $done of $total..."
     override fun epubChunkTitle(index: Int) = "Part $index"
+    override val engineReadingDocument = "Reading document..."
+    override val engineErrDocxInvalid = "This DOCX file is damaged, password-protected, or not a Word document."
+    override val engineErrPdfPassword = "This PDF is password-protected. Unlock it first, then try again."
+    override val engineErrPdfDamaged = "This PDF file is damaged or not a PDF document."
+    override val engineErrPdfNoText = "This PDF has no readable text (it is probably a scan). Morph can't read text from images yet."
+    override val engineErrPdfNoEngine = "The PDF text reader is not available on this device."
+    override val epubNotesTitle = "Notes"
     override val webUrlNotSupportedToast = "Morph is an offline file converter. Web URLs or plain text are not supported."
     override val noFilesFromShareToast = "No files found to process from Share."
     override val fileNotFoundToast = "File not found"
@@ -770,8 +827,8 @@ object EnglishStrings : Strings {
     override val toolAudioConvertDesc = "Convert between audio formats, including lossless FLAC/WAV output and Instant mode for compatible streams."
     override val toolSvgTitle = "SVG Conversion"
     override val toolSvgDesc = "Convert SVG vector graphics into raster images for gallery viewing and sharing."
-    override val toolEpubTitle = "EPUB ⇄ TXT"
-    override val toolEpubDesc = "Extract EPUB books into plain text, or turn TXT files into EPUB books with chapters and a table of contents."
+    override val toolEpubTitle = "E-books & documents"
+    override val toolEpubDesc = "Turn PDF, DOCX, Markdown or TXT into an EPUB with chapters and a table of contents, or keep just the text. EPUB books can be extracted to text too."
     override val toolImageTitle = "Image Conversion"
     override val toolImageDesc = "Convert image formats with transparency handling and multiple output options."
     override val toolsOtherWaysTitle = "More Ways to Use Morph"
@@ -851,6 +908,17 @@ object EnglishStrings : Strings {
     override val formatsToLabel = "To"
     override fun processingFile(name: String) = "Processing: $name"
     override val convertOnDeviceNote = "Conversion runs on this device."
+    override val outputNameLabel = "Output file name"
+    override val outputNameHint = "Edit it to save under a different name."
+    override val actionRename = "Rename"
+    override val renameDialogTitle = "Rename file"
+    override val fileNameLabel = "File name"
+    override val btnSave = "Save"
+    override val fileNameEmpty = "File name can't be empty."
+    override val fileNameInvalidChars = "File names can't contain \\ / : * ? \" < > |"
+    override fun fileNameTooLong(max: Int) = "File names can be at most $max characters."
+    override val renameNameTaken = "Another file in this folder already uses this name."
+    override val renameFailed = "Couldn't rename the file."
     override fun btnConvertBatch(count: Int) = "Convert ($count Files)"
     override fun btnMergeAndConvert(count: Int) = "Merge & Convert ($count Files)"
 
@@ -886,11 +954,6 @@ object EnglishStrings : Strings {
     override val queueFailed = "Conversion Failed"
     override val serviceRunningTitle = "Morph Running"
     override val servicePreparingQueue = "Preparing conversion queue..."
-    override val serviceStartingConversion = "Starting conversion..."
-    override fun notifConvertingBatchTitle(curr: Int, total: Int, name: String) =
-        "Converting ($curr/$total): $name"
-    override fun notifConvertingSingleTitle(name: String, format: String) =
-        "Converting $name → ${format.uppercase()}"
     override val notifActionCancelAll = "Cancel All"
     override val notifSuccessTitle = "✅ Conversion Completed"
     override val notifPartialTitle = "⚠️ Conversion Partially Completed"
@@ -935,6 +998,7 @@ object EnglishStrings : Strings {
     override fun instantSkippedRotation(target: String) = "Instant mode was not used: this video was recorded rotated (for example portrait), and $target can't store rotation, so a copy would play sideways. It was re-encoded instead. Choose MP4 or MOV for Instant."
     override fun instantSkippedCodec(target: String) = "Instant mode was not used: this file's video or audio codec isn't supported by $target, so it was re-encoded."
     override val instantSkippedGeneric = "Instant mode couldn't be used for this file, so it was re-encoded."
+    override val instantSkippedTrim = "Instant mode was not used: a trimmed video is re-encoded so the cut lands exactly."
     override fun pdfAlreadyOptimal(size: String) = "This PDF is already optimal ($size) and can't be made smaller. The original is kept and no new file was saved."
     override val crossMergePdfTitle = "Combine all images into one PDF"
     override fun crossMergePdfDesc(parts: String, total: Int) = "$parts become one PDF with $total pages, in the order you picked them."
@@ -952,6 +1016,8 @@ object EnglishStrings : Strings {
     override val engineRenderingSvg = "Rendering SVG vector to canvas..."
     override val engineCompressingSvgOut = "Compressing output image..."
     override val engineErrSaveSvg = "Failed to save SVG image"
+    override val engineReadingTexture = "Reading DDS texture..."
+    override val engineErrDdsUnsupported = "This DDS texture's compression isn't supported yet."
     override val engineReadingEpub = "Reading EPUB file..."
     override val engineErrReadEpub = "Cannot read EPUB file."
     override val engineSavingEpubTxt = "Saving extracted text..."

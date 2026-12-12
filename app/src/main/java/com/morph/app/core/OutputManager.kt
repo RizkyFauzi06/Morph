@@ -100,20 +100,51 @@ object OutputManager {
             ?: getMimeTypeForExtension(ext)
     }
 
-    private fun buildFileName(baseName: String, targetExt: String, counter: Int, keepOriginalName: Boolean): String {
+    /**
+     * "name.ext", then "name_1.ext", "name_2.ext"... while the folder already has the name (PBI 6.1).
+     * With Settings > Keep original name off, Morph marks the output: "name_morph_converted[_n].ext".
+     */
+    internal fun buildFileName(baseName: String, targetExt: String, counter: Int, keepOriginalName: Boolean): String {
+        val base = if (keepOriginalName) baseName else "${baseName}_morph_converted"
+        return if (counter == 0) "$base.$targetExt" else "${base}_$counter.$targetExt"
+    }
+
+    // Characters no Android file system accepts in a name, plus control characters
+    private val forbiddenNameChars = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
+
+    internal fun sanitizedBaseName(originalName: String): String =
+        originalName.substringBeforeLast('.', originalName)
+            .replace(forbiddenNameChars, "_")
+            .trim()
+            .ifBlank { "file" }
+
+    /**
+     * PBI 6.1: the name converters name their output after: the name the user typed, else the
+     * input's own name. The input's extension stays on so converters split base and extension as
+     * before ("file" when it has none, so a typed "v1.2" is not cut at its dot).
+     */
+    fun outputNameFor(originalName: String, customBaseName: String?): String {
+        val custom = customBaseName?.trim()?.takeIf { it.isNotEmpty() } ?: return originalName
+        return "$custom.${originalName.substringAfterLast('.', "").ifBlank { "file" }}"
+    }
+
+    const val MAX_BASE_NAME_LENGTH = 100
+
+    enum class FileNameError { Empty, InvalidChars, TooLong }
+
+    /** Why [baseName] (without extension) can't be a file name, or null when it can. */
+    fun fileNameError(baseName: String): FileNameError? {
+        val name = baseName.trim()
         return when {
-            counter == 0 && keepOriginalName -> "$baseName.$targetExt"
-            counter == 0 -> "${baseName}_morph_converted.$targetExt"
-            keepOriginalName -> "${baseName}($counter).$targetExt"
-            else -> "${baseName}_morph_converted_$counter.$targetExt"
+            name.isEmpty() -> FileNameError.Empty
+            forbiddenNameChars.containsMatchIn(name) -> FileNameError.InvalidChars
+            name.length > MAX_BASE_NAME_LENGTH -> FileNameError.TooLong
+            else -> null
         }
     }
 
-    private fun sanitizedBaseName(originalName: String): String =
-        originalName.substringBeforeLast('.', "file")
-            .replace(Regex("[\\\\/:*?\"<>|]"), "_") // Sanitize forbidden filename characters
-            .trim()
-            .ifBlank { "file" }
+    /** Name of part [part] when one result is saved as several files: "album.jpg" -> "album_part2.jpg". */
+    internal fun partName(fileName: String, part: Int): String = appendSuffix(fileName, "_part$part")
 
     private fun appendSuffix(fileName: String, suffix: String): String {
         val base = fileName.substringBeforeLast('.', fileName)
@@ -515,6 +546,87 @@ object OutputManager {
         return result.sortedByDescending { it.lastModified }
     }
 
+    enum class RenameResult { Renamed, Unchanged, NameTaken, Invalid, Failed }
+
+    /**
+     * PBI 6.1: renames a history file in its folder and keeps its extension. Blocking (file system
+     * and provider calls), so call it off the main thread.
+     */
+    fun renameOutputFile(context: Context, item: MorphOutputFile, newBaseName: String): RenameResult {
+        if (fileNameError(newBaseName) != null) return RenameResult.Invalid
+        val base = newBaseName.trim()
+        val newName = if (item.extension.isEmpty()) base else "$base.${item.extension}"
+        if (newName == item.name) return RenameResult.Unchanged
+        val file = item.file
+        return if (file != null) renameLocalFile(context, file, newName) else renameSafDocument(context, item, newName)
+    }
+
+    private fun renameLocalFile(context: Context, file: File, newName: String): RenameResult {
+        val dest = File(file.parentFile, newName)
+        // Shared storage ignores case, so "a.pdf" -> "A.pdf" finds itself; that's not a clash
+        if (dest.exists() && !dest.name.equals(file.name, ignoreCase = true)) return RenameResult.NameTaken
+        if (file.renameTo(dest)) {
+            MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath, dest.absolutePath), null, null)
+            return RenameResult.Renamed
+        }
+        // Android 10 without legacy access: Morph still owns its MediaStore row, renaming it moves the file
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return try {
+                val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, newName) }
+                val updated = context.contentResolver.update(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values,
+                    "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?",
+                    arrayOf(file.name, mediaStoreRelativePath(file) ?: return RenameResult.Failed)
+                )
+                if (updated > 0) RenameResult.Renamed else RenameResult.Failed
+            } catch (e: Exception) {
+                Log.e(TAG, "MediaStore rename failed for ${file.absolutePath}", e)
+                RenameResult.Failed
+            }
+        }
+        return RenameResult.Failed
+    }
+
+    private fun renameSafDocument(context: Context, item: MorphOutputFile, newName: String): RenameResult {
+        val resolver = context.contentResolver
+        val renamed = try {
+            DocumentsContract.renameDocument(resolver, item.uri, newName)
+        } catch (e: Exception) {
+            Log.e(TAG, "SAF rename failed for ${item.uri}", e)
+            null
+        } ?: return RenameResult.Failed
+
+        // A provider may take a free name itself ("name (1).pdf") when ours is used: undo and say so
+        val actualName = queryDocument(resolver, renamed)?.name
+        if (actualName != null && actualName != newName) {
+            val restored = try {
+                DocumentsContract.renameDocument(resolver, renamed, item.name)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not restore ${item.name} after a name clash", e)
+                null
+            }
+            replaceRecordedSafUri(context, item.uri, restored ?: renamed)
+            return RenameResult.NameTaken
+        }
+        // The document ID (and so the URI) usually follows the name; history must keep finding it
+        replaceRecordedSafUri(context, item.uri, renamed)
+        return RenameResult.Renamed
+    }
+
+    private fun replaceRecordedSafUri(context: Context, old: Uri, new: Uri) {
+        if (old == new) return
+        val prefs = MorphPrefs(context)
+        prefs.safOutputUris = prefs.safOutputUris - old.toString() + new.toString()
+    }
+
+    /** "Download/Morph/[sub/]" as MediaStore stores it, or null when [file] is outside Downloads. */
+    private fun mediaStoreRelativePath(file: File): String? {
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val parent = file.parentFile ?: return null
+        return "${Environment.DIRECTORY_DOWNLOADS}/${parent.relativeTo(downloads).invariantSeparatorsPath}/"
+    }
+
     fun deleteOutputFile(context: Context, item: MorphOutputFile): Boolean {
         val file = item.file
         if (file == null) {
@@ -535,9 +647,7 @@ object OutputManager {
         // Android 10 legacy mode has no WRITE permission, but Morph still owns its MediaStore row
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return try {
-                val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                val parent = file.parentFile ?: return false
-                val relative = "${Environment.DIRECTORY_DOWNLOADS}/${parent.relativeTo(downloads).invariantSeparatorsPath}/"
+                val relative = mediaStoreRelativePath(file) ?: return false
                 context.contentResolver.delete(
                     MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                     "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?",

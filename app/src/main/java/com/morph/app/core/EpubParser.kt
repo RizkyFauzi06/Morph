@@ -210,7 +210,13 @@ object EpubParser {
             .trim()
     }
 
+    private val decimalEntity = Regex("&#(\\d+);")
+    private val hexEntity = Regex("&#[xX]([0-9a-fA-F]+);")
+
     fun decodeHtmlEntities(input: String): String {
+        // Every entity starts with "&". The Markdown reader calls this for each run of text, and on
+        // Android the replaces below cost ~9 s of a 300-chapter book when they ran on every run.
+        if ('&' !in input) return input
         var text = input
             .replace("&nbsp;", " ", ignoreCase = true)
             .replace("&lt;", "<", ignoreCase = true)
@@ -230,7 +236,7 @@ object EpubParser {
             .replace("&reg;", "®", ignoreCase = true)
 
         // Numeric decimal entities: &#1234;
-        text = Regex("&#(\\d+);").replace(text) { matchResult ->
+        text = decimalEntity.replace(text) { matchResult ->
             val code = matchResult.groupValues[1].toIntOrNull()
             if (code != null && code in 1..0x10FFFF) {
                 Character.toChars(code).concatToString()
@@ -240,7 +246,7 @@ object EpubParser {
         }
 
         // Numeric hex entities: &#x1F600;
-        text = Regex("&#[xX]([0-9a-fA-F]+);").replace(text) { matchResult ->
+        text = hexEntity.replace(text) { matchResult ->
             val code = matchResult.groupValues[1].toIntOrNull(16)
             if (code != null && code in 1..0x10FFFF) {
                 Character.toChars(code).concatToString()

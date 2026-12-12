@@ -138,11 +138,15 @@ object ConversionCapabilityManager {
             originalExt == "svg" -> {
                 targets.addAll(listOf("png", "jpg", "webp"))
             }
+            // Game/3D textures: only FFmpeg reads them, and PNG keeps their alpha channel
+            originalExt == "dds" -> {
+                targets.add("png")
+            }
             originalExt == "epub" -> {
                 targets.addAll(listOf("txt"))
             }
             originalExt == "pdf" || mimeType == "application/pdf" -> {
-                targets.addAll(listOf("pdf", "jpg", "png"))
+                targets.addAll(listOf("pdf", "jpg", "png", "epub", "txt"))
             }
             category == FileCategory.VIDEO -> {
                 targets.addAll(listOf("mp4", "mkv", "mov", "webm", "gif", "avi", "mp3", "m4a", "wav", "flac", "ogg", "opus"))
@@ -155,10 +159,11 @@ object ConversionCapabilityManager {
                 targets.addAll(listOf("png", "jpg", "webp", "bmp", "pdf"))
             }
             category == FileCategory.DOCUMENT -> {
-                // Only TXT -> EPUB has an engine route; DOC/DOCX/ODT -> PDF/TXT were listed
-                // before but always fell through to FFmpeg and failed, so they are not offered.
-                if (originalExt == "txt") {
-                    targets.addAll(listOf("epub"))
+                // TXT -> EPUB and (PBI 6.4) DOCX / Markdown -> EPUB or TXT have engine routes. DOC/ODT
+                // -> PDF/TXT were listed before but always fell through to FFmpeg and failed: not offered.
+                when (originalExt) {
+                    "txt" -> targets.add("epub")
+                    "docx", "md", "markdown" -> targets.addAll(listOf("epub", "txt"))
                 }
             }
             // Unknown types (ZIP, XLSX, code...) have no engine route; offering MP4/PNG/MP3/PDF

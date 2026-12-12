@@ -1,6 +1,7 @@
 package com.morph.app.core
 
 import java.io.Closeable
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
 
@@ -63,11 +64,64 @@ class JpegPdfWriter(output: OutputStream) : Closeable {
         pageIds += pageId
     }
 
+    /**
+     * Adds one page by streaming [jpeg] (whole file, copied as-is) without decoding it.
+     * [orientation] is the EXIF value; it is applied by the page matrix, not by touching pixels.
+     * shortcut: Ultra HDR/MPO JPEGs are copied whole, including data after the first EOI (gain map);
+     * upgrade if a viewer chokes on them.
+     */
+    internal fun addJpegPage(jpeg: InputStream, info: JpegInfo, orientation: Int) {
+        check(!closed) { "Writer already closed" }
+        val swap = orientation in 5..8
+        val dw = (if (swap) info.height else info.width).toFloat()
+        val dh = (if (swap) info.width else info.height).toFloat()
+        val s = minOf(1f, 8192f / maxOf(dw, dh))
+        val pw = dw * s
+        val ph = dh * s
+        val imageId = nextId++
+        val lengthId = nextId++
+        val contentId = nextId++
+        val pageId = nextId++
+
+        beginObject(imageId)
+        out.writeAscii(
+            "<< /Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} " +
+                "/ColorSpace /${if (info.components == 1) "DeviceGray" else "DeviceRGB"} " +
+                "/BitsPerComponent 8 /Filter /DCTDecode /Length $lengthId 0 R >>\nstream\n"
+        )
+        val before = out.count
+        jpeg.copyTo(out, 64 * 1024)
+        val length = out.count - before
+        out.writeAscii("\nendstream\nendobj\n")
+        beginObject(lengthId)
+        out.writeAscii("$length\nendobj\n")
+
+        val m = orientationMatrix(orientation, pw, ph).joinToString(" ") { fmt(it) }
+        val content = "q $m cm /Im0 Do Q".toByteArray(Charsets.US_ASCII)
+        beginObject(contentId)
+        out.writeAscii("<< /Length ${content.size} >>\nstream\n")
+        out.write(content)
+        out.writeAscii("\nendstream\nendobj\n")
+
+        beginObject(pageId)
+        out.writeAscii(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(pw)} ${fmt(ph)}] " +
+                "/Resources << /XObject << /Im0 $imageId 0 R >> >> /Contents $contentId 0 R >>\nendobj\n"
+        )
+        pageIds += pageId
+    }
+
     val pageCount: Int get() = pageIds.size
+
+    /** Size so far: start a new PDF before it reaches 10 GB (see [close]). */
+    val bytesWritten: Long get() = out.count
 
     override fun close() {
         if (closed) return
         closed = true
+        // Offsets in the xref table have 10 digits. An xref stream has room for more, but PDFium cuts its
+        // offsets to 32 bits and then scans the whole file to open it (7.5 min for 12 GB on a Redmi 15).
+        check(out.count < 10_000_000_000L) { "PDF over 10 GB" }
         beginObject(1)
         out.writeAscii("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
         beginObject(2)
@@ -102,4 +156,64 @@ class JpegPdfWriter(output: OutputStream) : Closeable {
 
         fun writeAscii(s: String) = write(s.toByteArray(Charsets.ISO_8859_1))
     }
+}
+
+internal data class JpegInfo(val width: Int, val height: Int, val components: Int)
+
+/**
+ * Reads size and component count from a baseline/progressive 8-bit Gray or RGB JPEG header.
+ * Returns null for anything a PDF viewer might not handle (CMYK, 12-bit, lossless, arithmetic) or bad data.
+ * shortcut: CMYK JPEGs fall back to the decode path; upgrade by adding /Decode [1 0 ...] for Adobe CMYK.
+ */
+internal fun readJpegInfo(input: InputStream): JpegInfo? {
+    fun byte(): Int = input.read()
+    if (byte() != 0xFF || byte() != 0xD8) return null
+    var scanned = 2L
+    while (scanned <= 4L * 1024 * 1024) {
+        var m = byte()
+        if (m != 0xFF) return null
+        while (m == 0xFF) { m = byte(); scanned++ }
+        if (m < 0) return null
+        scanned++
+        if (m in 0xD0..0xD7 || m == 0x01) continue
+        if (m == 0xD9 || m == 0xDA) return null
+        val hi = byte(); val lo = byte()
+        if (hi < 0 || lo < 0) return null
+        val len = (hi shl 8) or lo
+        if (len < 2) return null
+        scanned += len
+        val isSof = m in 0xC0..0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC
+        if (isSof) {
+            if (m > 0xC2 || len < 8) return null
+            val b = ByteArray(6)
+            var got = 0
+            while (got < 6) { val n = input.read(b, got, 6 - got); if (n < 0) return null; got += n }
+            val precision = b[0].toInt() and 0xFF
+            val height = ((b[1].toInt() and 0xFF) shl 8) or (b[2].toInt() and 0xFF)
+            val width = ((b[3].toInt() and 0xFF) shl 8) or (b[4].toInt() and 0xFF)
+            val comps = b[5].toInt() and 0xFF
+            return if (precision == 8 && width > 0 && height > 0 && (comps == 1 || comps == 3)) JpegInfo(width, height, comps) else null
+        }
+        var left = len - 2L
+        while (left > 0) {
+            val n = input.skip(left)
+            if (n > 0) left -= n else if (byte() < 0) return null else left--
+        }
+    }
+    return null
+}
+
+/**
+ * The `cm` numbers [a b c d e f] that draw the unit-square image upright on a W x H display page
+ * for EXIF [orientation]. Unknown values are treated as 1.
+ */
+internal fun orientationMatrix(orientation: Int, w: Float, h: Float): FloatArray = when (orientation) {
+    2 -> floatArrayOf(-w, 0f, 0f, h, w, 0f)
+    3 -> floatArrayOf(-w, 0f, 0f, -h, w, h)
+    4 -> floatArrayOf(w, 0f, 0f, -h, 0f, h)
+    5 -> floatArrayOf(0f, -h, -w, 0f, w, h)
+    6 -> floatArrayOf(0f, -h, w, 0f, 0f, h)
+    7 -> floatArrayOf(0f, h, w, 0f, 0f, 0f)
+    8 -> floatArrayOf(0f, h, -w, 0f, w, 0f)
+    else -> floatArrayOf(w, 0f, 0f, h, 0f, 0f)
 }

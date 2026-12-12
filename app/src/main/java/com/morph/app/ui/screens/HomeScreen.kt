@@ -56,6 +56,8 @@ import com.morph.app.core.FileCategory
 import com.morph.app.core.FileCategoryManager
 import com.morph.app.core.JobStatus
 import com.morph.app.core.MorphOutputFile
+import com.morph.app.core.OutputManager
+import com.morph.app.core.progressDisplayFor
 import com.morph.app.ui.components.*
 import com.morph.app.ui.theme.LocalMorphColors
 import com.morph.app.ui.theme.LocalReduceMotion
@@ -89,6 +91,7 @@ fun HomeScreen(
     onFileClick: (MorphOutputFile) -> Unit,
     onShareFile: (MorphOutputFile) -> Unit,
     onDeleteFile: (MorphOutputFile) -> Unit,
+    onRenameFile: suspend (MorphOutputFile, String) -> OutputManager.RenameResult,
     onRetryConversion: (android.net.Uri, String) -> Unit,
     modifier: Modifier = Modifier,
     isBatteryUnrestricted: Boolean = true,
@@ -107,7 +110,6 @@ fun HomeScreen(
     val activeJob = remember(queueState) { queueState.firstOrNull { it.status == JobStatus.PROCESSING } }
     val failedJobs = remember(queueState) { queueState.filter { it.status == JobStatus.FAILED } }
     val completedCount = remember(queueState) { queueState.count { it.status == JobStatus.COMPLETED } }
-    val totalQueueCount = remember(queueState) { queueState.size }
 
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -206,17 +208,14 @@ fun HomeScreen(
         ) {
             NoticeVisibility(visible = activeJob != null) {
                 val job = activeJob ?: return@NoticeVisibility
-                val currentJobNumber = queueState.indexOfFirst { it.id == job.id } + 1
+                // Same words as the progress notification (PBI 6.2)
+                val display = progressDisplayFor(queueState, strings) ?: return@NoticeVisibility
                 ConversionBanner(
                     format = job.targetFormat,
-                    progress = job.progress,
+                    progress = display.percent,
                     fileName = job.originalFileName,
-                    queueInfo = if (totalQueueCount > 1) {
-                        strings.convertingBatchInfo(currentJobNumber, totalQueueCount)
-                    } else {
-                        strings.convertingTo(job.targetFormat)
-                    },
-                    stepMessage = job.progressMessage,
+                    queueInfo = display.title,
+                    stepMessage = display.step,
                     onCancel = { ConversionQueueManager.cancelAllJobs() },
                     onClick = onBannerClick
                 )
@@ -351,6 +350,7 @@ fun HomeScreen(
                                 onClick = { onFileClick(file) },
                                 onShare = { onShareFile(file) },
                                 onDelete = { onDeleteFile(file) },
+                                onRename = { newName -> onRenameFile(file, newName) },
                                 modifier = Modifier.animateItem(
                                     fadeInSpec = MorphMotion.medium(),
                                     placementSpec = MorphMotion.medium(),
