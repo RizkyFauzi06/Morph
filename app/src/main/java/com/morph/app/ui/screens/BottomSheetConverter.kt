@@ -643,18 +643,23 @@ fun BottomSheetConverter(
                 enabled = allGroupsConfigured && outputNameError == null,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .heightIn(min = 56.dp)
                     .pressScale(ctaInteraction, 0.98f),
                 shape = MaterialTheme.shapes.medium,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = scheme.primary,
                     contentColor = scheme.onPrimary
                 ),
+                contentPadding = PaddingValues(horizontal = MorphSpace.l, vertical = MorphSpace.m),
                 interactionSource = ctaInteraction
             ) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(MorphSpace.s))
-                Text(text = ctaLabel, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = ctaLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    textAlign = TextAlign.Center
+                )
             }
             Text(
                 strings.convertOnDeviceNote,

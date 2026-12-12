@@ -19,6 +19,8 @@ internal object Pdfium {
     const val IMAGE_PNG = 1
     const val IMAGE_COPY = 2
     const val IMAGE_JPEG = 3
+    const val RULE = 4
+    const val DRAWING = 5
 
     /** open's error results are -FPDF_GetLastError(), -64..0; any other value is a handle (arm64 heap tagging can make it negative). */
     fun isOpenError(handle: Long): Boolean = handle in -64L..0L

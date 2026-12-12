@@ -58,7 +58,12 @@ class PdfReader(private val file: File) : Closeable {
                 for (i in 0 until count) {
                     checkCancelled()
                     val chars = Pdfium.pageChars(doc, i) ?: continue
-                    if (withPictures) {
+                    val objs = Pdfium.pageObjects(doc, i)
+                    val allGrids = if (objs != null) PdfTables.grids(PdfTables.rules(objs)) else emptyList()
+                    val pics: List<PdfPicture>
+                    val grids: List<PdfGrid>
+                    if (withPictures && objs != null) {
+                        pageRotations[i] = objs.getOrNull(4)?.toInt() ?: 0
                         var textChars = 0
                         var ci = 2
                         while (ci + 6 < chars.size) {
@@ -68,13 +73,27 @@ class PdfReader(private val file: File) : Closeable {
                             }
                             ci += 7
                         }
-                        val objs = Pdfium.pageObjects(doc, i)
-                        pageRotations[i] = objs?.getOrNull(4)?.toInt() ?: 0
-                        val pics = if (objs != null) PdfPictures.select(i, objs, textChars) else emptyList()
-                        layout.addPage(chars, pics)
+                        val pageArea = if (objs.size >= 4) {
+                            maxOf(0f, (objs[2] - objs[0]).toFloat()) * maxOf(0f, (objs[3] - objs[1]).toFloat())
+                        } else {
+                            0f
+                        }
+                        val (complexGrids, normalGrids) = allGrids.partition { it.tooComplex }
+                        val selected = PdfPictures.select(i, objs, textChars)
+                        val drawn = PdfPictures.drawings(i, objs, chars, allGrids)
+                        val tableCrops = if (pageArea > 0f) {
+                            complexGrids.filter { it.box.width * it.box.height < 0.90f * pageArea }
+                                .map { PdfPictures.crop(i, it.box) }
+                        } else {
+                            emptyList()
+                        }
+                        pics = if (drawn.isEmpty() && tableCrops.isEmpty()) selected else selected + drawn + tableCrops
+                        grids = normalGrids
                     } else {
-                        layout.addPage(chars)
+                        pics = emptyList()
+                        grids = allGrids
                     }
+                    layout.addPage(chars, pics, grids)
                 }
             }
             val book = layout.build()
