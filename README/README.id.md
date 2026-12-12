@@ -114,6 +114,8 @@
   Secara bawaan, hasil konversi disimpan ke folder <code>Downloads/Morph</code> atau ke lokasi pilihan Anda (<strong>Pengaturan &rarr; Folder Output</strong>), lengkap dengan opsi mempertahankan nama file asli dan mengelompokkan hasil ke dalam subfolder per file.
 </p>
 
+<p><strong>Segera hadir:</strong> fitur bertanda <sup>v1.2.0</sup> tersedia di rilis berikutnya. Versi yang bisa diunduh saat ini adalah v1.1.1.</p>
+
 <table>
   <thead>
     <tr>
@@ -135,7 +137,7 @@
           <li>Opsi resolusi (<strong>1080p / 720p / 480p</strong>) dan <em>frame rate</em> (<strong>60 / 30 / 24 fps</strong>)—video yang sudah kecil tidak pernah dipaksa membesar.</li>
           <li>Encoding <strong>VP8/Opus</strong> untuk WebM agar lancar diputar di semua versi Android, serta ekspor <strong>GIF animasi</strong> dengan proporsi layar terjaga.</li>
           <li>Trek audio yang sudah kompatibel dipertahankan apa adanya. Opsi <em>Kompres</em> (format sama) tersedia untuk <code>MP4</code>, <code>MKV</code>, <code>MOV</code>, <code>WebM</code>, dan <code>AVI</code>.</li>
-          <li>Satu video bisa dipotong (pilih waktu mulai dan selesai) sekaligus saat dikonversi.</li>
+          <li>Satu video bisa dipotong (pilih waktu mulai dan selesai) sekaligus saat dikonversi <sup>v1.2.0</sup>.</li>
         </ul>
       </td>
     </tr>
@@ -158,13 +160,13 @@
     </tr>
     <tr>
       <td><strong>Konversi Gambar</strong></td>
-      <td><code>PNG</code>, <code>JPG</code>, <code>JPEG</code>, <code>WEBP</code>, <code>BMP</code>, <code>GIF</code>, <code>HEIC</code>, <code>HEIF</code>, <code>ICO</code>, <code>DDS</code></td>
+      <td><code>PNG</code>, <code>JPG</code>, <code>JPEG</code>, <code>WEBP</code>, <code>BMP</code>, <code>GIF</code>, <code>HEIC</code>, <code>HEIF</code>, <code>ICO</code>, <code>DDS</code> <sup>v1.2.0</sup></td>
       <td><code>PNG</code>, <code>JPG</code>, <code>WEBP</code>, <code>BMP</code>, <code>PDF</code></td>
       <td>
         <ul>
           <li>Otomatis memberi latar belakang putih saat mengubah gambar transparan ke <code>JPG</code> atau <code>BMP</code>.</li>
-          <li>Banyak foto sekaligus (termasuk campuran <code>.jpg</code> dan <code>.jpeg</code>) bisa digabung menjadi satu PDF atau disimpan terpisah. Pada kualitas High, JPEG asli dimasukkan apa adanya sehingga album ribuan foto cepat digabung (di atas 9,5 GB, album dilanjutkan ke PDF kedua).</li>
-          <li>Tekstur <code>DDS</code> bisa diubah menjadi <code>PNG</code>.</li>
+          <li>Banyak foto sekaligus (termasuk campuran <code>.jpg</code> dan <code>.jpeg</code>) bisa digabung menjadi satu PDF atau disimpan terpisah. Pada kualitas High, JPEG asli dimasukkan apa adanya sehingga album ribuan foto cepat digabung (di atas 9,5 GB, album dilanjutkan ke PDF kedua) <sup>v1.2.0</sup>.</li>
+          <li>Tekstur <code>DDS</code> bisa diubah menjadi <code>PNG</code> <sup>v1.2.0</sup>.</li>
           <li><code>GIF</code> mengambil frame pertamanya; <code>HEIC</code>/<code>HEIF</code> membutuhkan Android 9 ke atas; <code>TIFF</code> tidak didukung karena Android tidak memiliki <em>decoder</em> bawaan untuk format ini.</li>
         </ul>
       </td>
@@ -178,22 +180,22 @@
     <tr>
       <td><strong>Pengolah PDF</strong></td>
       <td><code>PDF</code></td>
-      <td><code>JPG</code>, <code>PNG</code>, <code>PDF</code>, <code>EPUB</code>, <code>TXT</code></td>
+      <td><code>JPG</code>, <code>PNG</code>, <code>PDF</code>, <code>EPUB</code> <sup>v1.2.0</sup>, <code>TXT</code> <sup>v1.2.0</sup></td>
       <td>
         <ul>
           <li>Mengubah setiap halaman PDF menjadi gambar resolusi tinggi secara terpisah (aman di memori meski halaman berukuran besar).</li>
           <li>Mengompres ukuran PDF dan menampilkan perbandingan ukuran sebelum dan sesudah selesai (misalnya <code>2.4 MB &rarr; 850 KB (-65%)</code>).</li>
-          <li>Mengubah PDF berisi teks menjadi EPUB atau TXT: judul menjadi bab, nomor halaman dan kepala halaman dibuang. PDF hasil scan tidak punya teks untuk dibaca (belum ada OCR), dan gambar serta tabel tidak ikut dipindahkan.</li>
+          <li>Mengubah PDF berisi teks menjadi EPUB atau TXT <sup>v1.2.0</sup>: judul menjadi bab, nomor halaman dan kepala halaman dibuang. PDF hasil scan tidak punya teks untuk dibaca (belum ada OCR), dan gambar serta tabel tidak ikut dipindahkan.</li>
         </ul>
       </td>
     </tr>
     <tr>
       <td><strong>E-book &amp; Dokumen</strong></td>
-      <td><code>DOCX</code>, <code>MD</code>, <code>TXT</code>, <code>EPUB</code></td>
+      <td><code>DOCX</code> <sup>v1.2.0</sup>, <code>MD</code> <sup>v1.2.0</sup>, <code>TXT</code>, <code>EPUB</code></td>
       <td><code>EPUB</code>, <code>TXT</code></td>
       <td>
         <ul>
-          <li><strong>DOCX / Markdown &rarr; EPUB atau TXT:</strong> Judul di dokumen menjadi bab, atau ambil teksnya saja.</li>
+          <li><strong>DOCX / Markdown &rarr; EPUB atau TXT <sup>v1.2.0</sup>:</strong> Judul di dokumen menjadi bab, atau ambil teksnya saja.</li>
           <li><strong>EPUB &rarr; TXT:</strong> Membaca urutan bab (<em>spine</em> OPF) untuk mengekstrak teks polos yang bersih dari buku digital.</li>
           <li><strong>TXT &rarr; EPUB:</strong> Menyusun file teks biasa menjadi e-book EPUB standar lengkap dengan deteksi bab otomatis (<em>Bab 1</em>, <em>Chapter 2</em>, dst.) dan daftar isi.</li>
         </ul>
@@ -251,7 +253,7 @@ cd Morph
 <h3>1. Konversi Langsung melalui Homescreen</h3>
 <ol>
   <li>Buka <strong>Morph</strong> dan ketuk <strong>Pilih File</strong> pada layar <strong>Homescreen</strong>.</li>
-  <li>Pilih satu atau beberapa file dari perangkat Anda (video, audio, gambar, format web seperti WebP/WebM/SVG, PDF, EPUB, DOCX, atau Markdown).</li>
+  <li>Pilih satu atau beberapa file dari perangkat Anda (video, audio, gambar, format web seperti WebP/WebM/SVG, PDF, EPUB, DOCX <sup>v1.2.0</sup>, atau Markdown <sup>v1.2.0</sup>).</li>
   <li>Pilih <strong>Format Tujuan</strong> dan <strong>Quality Preset</strong> (<strong>High</strong>, <strong>Medium</strong>, <strong>Low</strong>, atau <em>stream copy</em> lossless <strong>Instant</strong> untuk media yang kompatibel).</li>
   <li><em>(Opsional)</em> Aktifkan sakelar <strong>Gabung menjadi satu PDF</strong> saat memilih beberapa file gambar, atau pilih <strong>Resolusi</strong> dan <strong>Frame Rate</strong> saat mengonversi video ke video.</li>
   <li>Ketuk <strong>Konversi</strong>. Tugas berjalan aman melalui <strong>Background Queue &amp; Notifications</strong>, dan hasil konversi disimpan ke folder output Anda (bawaan: <code>Downloads/Morph</code>).</li>
@@ -325,7 +327,7 @@ cd Morph
     <ul>
       <li><strong>FFmpegKit Full (8.1.7)</strong> — Pemrosesan audio/video (Lisensi: <strong>GPL-3.0 / LGPL-3.0</strong>).</li>
       <li><strong>x264 (build 165)</strong> — Encoder H.264 software native (NEON) di <code>libmorph-native.so</code> (Lisensi: <strong>GPL-2.0-or-later</strong>).</li>
-      <li><strong>PDFium (chromium/8206)</strong> — Pembacaan teks untuk PDF ke EPUB/TXT (Lisensi: <strong>BSD-3-Clause / Apache License 2.0</strong>).</li>
+      <li><strong>PDFium (chromium/8206)</strong> <sup>v1.2.0</sup> — Pembacaan teks untuk PDF ke EPUB/TXT (Lisensi: <strong>BSD-3-Clause / Apache License 2.0</strong>).</li>
       <li><strong>AndroidSVG (1.4)</strong> oleh Paul LeBeau — Rendering grafik vektor SVG (Lisensi: <strong>Apache License 2.0</strong>).</li>
       <li><strong>Android Native SDK</strong> — <code>PdfRenderer</code>, penulis PDF halaman-JPEG kecil, &amp; <code>java.util.zip</code> untuk rendering dan penulisan PDF, penguraian EPUB, dan pembuatan EPUB.</li>
     </ul>
